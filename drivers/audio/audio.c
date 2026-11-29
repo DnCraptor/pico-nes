@@ -96,8 +96,11 @@ void i2s_init(i2s_config_t *i2s_config) {
 
     pio_sm_set_enabled(i2s_config->pio, i2s_config->sm, false);
 #endif
-    /* Allocate memory for the DMA buffer */
-    i2s_config->dma_buf=malloc(i2s_config->dma_trans_count*sizeof(uint32_t));
+    /* The caller may supply a persistent, aligned DMA buffer. */
+    if (!i2s_config->dma_buf) {
+        i2s_config->dma_buf = malloc(i2s_config->dma_trans_count * sizeof(uint32_t));
+        if (!i2s_config->dma_buf) panic("audio DMA buffer allocation failed");
+    }
 
     /* Direct Memory Access setup */
     i2s_config->dma_channel = dma_claim_unused_channel(true);
@@ -141,7 +144,9 @@ void i2s_init(i2s_config_t *i2s_config) {
                           false                                       // Start immediately
     );
 
+#ifndef AUDIO_PWM_PIN
     pio_sm_set_enabled(i2s_config->pio, i2s_config->sm , true);
+#endif
 }
 
 /**

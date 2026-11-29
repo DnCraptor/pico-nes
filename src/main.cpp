@@ -608,12 +608,27 @@ void InfoNES_ReleaseRom() {
     VROM = nullptr;
 }
 
+// i2s_dma_write() copies into a separate DMA buffer before returning.
+// One staging block is sufficient; no audio resources are reallocated on ROM changes.
+static constexpr unsigned sound_frames = 44100 / 60;
+static uint16_t sound_dma_buffer[sound_frames * 2] __aligned(4);
+static int16_t sound_samples[sound_frames * 2];
+static unsigned sound_pos = 0;
+static bool sound_initialized = false;
+
 void InfoNES_SoundInit() {
+    sound_pos = 0;
+    if (sound_initialized) {
+        dma_channel_wait_for_finish_blocking(i2s_config.dma_channel);
+        return;
+    }
     i2s_config = i2s_get_default_config();
     i2s_config.sample_freq = 44100;
-    i2s_config.dma_trans_count = (uint16_t)i2s_config.sample_freq / 60;
+    i2s_config.dma_trans_count = sound_frames;
+    i2s_config.dma_buf = sound_dma_buffer;
     i2s_volume(&i2s_config, 0);
     i2s_init(&i2s_config);
+    sound_initialized = true;
 }
 
 int InfoNES_SoundOpen(int samples_per_sync, int sample_rate) {
@@ -629,9 +644,6 @@ int __not_in_flash_func(InfoNES_GetSoundBufferSize)() { return buffermax; }
 
 void InfoNES_SoundOutput(int samples, const BYTE* wave1, const BYTE* wave2, const BYTE* wave3, const BYTE* wave4,
                          const BYTE* wave5) {
-    static int16_t samples_out[2][buffermax * 2];
-    static int i_active_buf = 0;
-    static int inx = 0;
     static int max = 0;
     static int min = 30000;
     for (int i = 0; i < samples; i++) {
@@ -647,12 +659,11 @@ void InfoNES_SoundOutput(int samples, const BYTE* wave1, const BYTE* wave2, cons
         min = MIN(l, min);
         l -= 4000;
         r -= 4000;
-        samples_out[i_active_buf][inx * 2] = (int16_t)l * settings.snd_vol;
-        samples_out[i_active_buf][inx * 2 + 1] = (int16_t)r * settings.snd_vol;
-        if (inx++ >= i2s_config.dma_trans_count) {
-            inx = 0;
-            i2s_dma_write(&i2s_config, reinterpret_cast<const int16_t *>(samples_out[i_active_buf]));
-            i_active_buf ^= 1;
+        sound_samples[sound_pos * 2] = (int16_t)l * settings.snd_vol;
+        sound_samples[sound_pos * 2 + 1] = (int16_t)r * settings.snd_vol;
+        if (++sound_pos == sound_frames) {
+            sound_pos = 0;
+            i2s_dma_write(&i2s_config, sound_samples);
         }
     }
 }
@@ -891,23 +902,23 @@ bool filebrowser_loadfile(const char pathname[256]) {
     /* The first sector is a persistent filename, not ROM data.  Like the
      * Gamate Flash loader, do not erase an identical sector, and verify
      * every sector that was programmed before reporting success. */
-    static uint8_t name_sector[FLASH_SECTOR_SIZE] __aligned(4);
-    memset(name_sector, 0xff, sizeof(name_sector));
+    // ROM data has already been written and verified. Reuse its sector buffer.
+    memset(buffer, 0xff, sizeof(buffer));
     const size_t pathname_len = strlen(pathname);
-    if (pathname_len >= sizeof(name_sector)) {
+    if (pathname_len >= sizeof(buffer)) {
         draw_text("Flash ROM path too long", window_x + 1, window_y + 2, 12, 1);
         sleep_ms(1200);
         return false;
     }
-    memcpy(name_sector, pathname, pathname_len + 1);
+    memcpy(buffer, pathname, pathname_len + 1);
     const uint8_t *name_flash = (const uint8_t *)(XIP_BASE + FLASH_TARGET_OFFSET);
-    if (memcmp(name_flash, name_sector, sizeof(name_sector)) != 0) {
+    if (memcmp(name_flash, buffer, sizeof(buffer)) != 0) {
         multicore_lockout_start_blocking();
         const uint32_t ints = save_and_disable_interrupts();
-        nes_flash_write_sector(FLASH_TARGET_OFFSET, name_sector);
+        nes_flash_write_sector(FLASH_TARGET_OFFSET, buffer);
         restore_interrupts(ints);
         multicore_lockout_end_blocking();
-        if (memcmp(name_flash, name_sector, sizeof(name_sector)) != 0) {
+        if (memcmp(name_flash, buffer, sizeof(buffer)) != 0) {
             draw_text("Flash filename verify failed", window_x + 1, window_y + 2, 12, 1);
             sleep_ms(1200);
             return false;
@@ -1258,7 +1269,12 @@ bool filebrowser(const char pathname[256], const char* executables) {
                              * auto-resume the older Flash ROM after reset. */
                             lock_start();
                         }
-                        return true; // Both Flash and PSRAM: restart only the NES emulation.
+#if PICO_RP2040
+                        // Flash survives reset. Restart DMA, PIO, alarm pools and both cores
+                        // after the flash lockout instead of resuming the old hardware state.
+                        nes_safe_reset();
+#endif
+                        return true; // RP2350: restart only the NES emulation.
                     }
                 }
             }

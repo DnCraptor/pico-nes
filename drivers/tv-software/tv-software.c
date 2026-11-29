@@ -191,9 +191,6 @@ void graphics_set_modeTV(tv_out_mode_t mode) {
     if (SM_video == -1) return;
     //можно добавить проверку на валидность данных, но пока так
     tv_out_mode = mode;
-    for (int i = 0; i < 256; i++) {
-        graphics_set_palette(i, (paletteRGB[2][i] << 16) | (paletteRGB[1][i] << 8) | (paletteRGB[0][i] << 0));
-    };
 
     switch (tv_out_mode.N_lines) {
         case _624_lines:
@@ -242,6 +239,10 @@ void graphics_set_modeTV(tv_out_mode_t mode) {
     };
     video_mode.LVL_BLACK_TMPL = CONV_DAC(video_mode.LVL_BLACK) | (1 << SYNC_PIN);
 
+    // Rebuild the palette using the new DAC levels, not the previous mode.
+    for (int i = 0; i < 256; i++) {
+        graphics_set_palette(i, (paletteRGB[2][i] << 16) | (paletteRGB[1][i] << 8) | paletteRGB[0][i]);
+    }
     pio_sm_set_clkdiv(PIO_VIDEO, SM_video, clock_get_hz(clk_sys) / (color_freq * 4));
 
 };
@@ -480,8 +481,8 @@ static bool __time_critical_func(video_timer_callbackTV)(repeating_timer_t* rt) 
     static uint8_t* input_buffer = NULL;
     static uint32_t frame_i = 0;
     static uint32_t g_str_index = 1;
-    //while(n_loop--)
-    while (dma_inx_out != dma_inx) {
+    // Bound work per alarm IRQ: DMA may advance while a line is generated.
+    for (unsigned pending = N_LINE_BUF_DMA; pending && dma_inx_out != dma_inx; --pending) {
         //режим VGA
         line_active++;
         g_str_index++;
@@ -489,7 +490,7 @@ static bool __time_critical_func(video_timer_callbackTV)(repeating_timer_t* rt) 
         int dec_str = 0;
 
 
-        if (line_active == video_mode.N_lines) {
+        if (line_active >= video_mode.N_lines) {
             line_active = 0;
             frame_i++;
             input_buffer = graphics_buffer.data;
@@ -1207,8 +1208,12 @@ void graphics_init() {
     channel_config_set_write_increment(&cfg_dma, false);
     channel_config_set_ring(&cfg_dma,false, 2 + N_LINE_BUF_log2);
 
+    memset(lines_buf, video_mode.NO_SYNC_TMPL, sizeof(lines_buf));
     for (int i = 0; i < N_LINE_BUF * 2; i++) {
-        transfer_count_DMA_CTRL[i] = video_mode.H_len / 1;
+        // The callback fills slot i using lines_buf[(i + 1) % N_LINE_BUF].
+        // All slots must be valid before the DMA chain starts, including the first.
+        rd_addr_DMA_CTRL[i] = (uint32_t)&lines_buf[(i + 1) % N_LINE_BUF];
+        transfer_count_DMA_CTRL[i] = video_mode.H_len;
     }
 
     dma_channel_configure(

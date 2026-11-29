@@ -325,11 +325,15 @@ static inline void __not_in_flash_func(K6502_Write)(WORD wAddr, BYTE byData)
       addr &= 0x3fff;
 
       // Write to PPU Memory
-      if (addr < 0x2000 && byVramWriteEnable)
+      if (addr < 0x2000)
       {
-        // Pattern Data
-        ChrBufUpdate |= (1 << (addr >> 10));
-        PPUBANK[addr >> 10][addr & 0x3ff] = byData;
+        // CHR-ROM ignores writes; do not fall through to the nametable path.
+        // The PPU address has already advanced, even for a read-only bank.
+        if (byVramWriteEnable)
+        {
+          ChrBufUpdate |= (1 << (addr >> 10));
+          PPUBANK[addr >> 10][addr & 0x3ff] = byData;
+        }
       }
       else if (addr < 0x3f00) /* 0x2000 - 0x3eff */
       {
