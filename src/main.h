@@ -25,4 +25,6 @@ typedef struct __attribute__((__packed__)) {
     uint8_t tv_system; // TV-SOFT: 0 - PAL, 1 - NTSC
     bool tv_color;     // TV-SOFT: colour on/off
     uint8_t nes_timing; // 0 - auto (ROM header), 1 - NTSC, 2 - PAL, 3 - Dendy
+    uint8_t tv_shift_lines;      // TV-SOFT: 0 - NO, 1 - YES
+    uint8_t tv_shift_half_frame; // TV-SOFT: 0 - NO, 1 - YES
 } SETTINGS;

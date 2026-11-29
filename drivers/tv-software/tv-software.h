@@ -28,8 +28,8 @@ typedef enum COLOR_FREQ_t {
     _3579545, _4433619
 } COLOR_FREQ_t;
 
-// PAL: 625 lines / 4.43 MHz, NTSC: 525 lines / 3.58 MHz; applied by the next graphics_set_mode()
-void graphics_set_tv(bool pal, bool color);
+// Configure composite output before initialization or the next graphics_set_mode().
+void graphics_set_tv(bool pal, bool color, bool shift_lines, bool shift_half_frame);
 
 // TODO: Сделать настраиваемо
 static const uint8_t textmode_palette[16] = {

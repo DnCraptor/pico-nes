@@ -86,7 +86,7 @@ uint8_t SCREEN[NES_DISP_HEIGHT][NES_DISP_WIDTH]; // 61440 bytes
 uint16_t linebuffer[256];
 
 SETTINGS settings = {
-    .version = 3,
+    .version = 4,
     .show_fps = false,
     .flash_line = true,
     .flash_frame = true,
@@ -99,7 +99,9 @@ SETTINGS settings = {
     .inversion = false,
     .tv_system = 0,
     .tv_color = true,
-    .nes_timing = 0
+    .nes_timing = 0,
+    .tv_shift_lines = 0,
+    .tv_shift_half_frame = 1
 };
 
 /* All watchdog resets (including USB keyboard Ctrl+Alt+Del) take the same
@@ -1348,9 +1350,12 @@ void load_config() {
     UINT br;
     f_read(&fd, &settings, sizeof(settings), &br);
     f_close(&fd);
-    // older (shorter) configs leave the TV fields at their defaults
+    // Older (shorter) packed configs leave appended fields at their defaults.
     if (settings.tv_system > 1) settings.tv_system = 0;
     if (settings.nes_timing > 3) settings.nes_timing = 0;
+    if (settings.tv_shift_lines > 1) settings.tv_shift_lines = 0;
+    if (settings.tv_shift_half_frame > 1) settings.tv_shift_half_frame = 1;
+    settings.version = 4;
 #ifdef TFT
     INVERSION = settings.inversion;
 #endif
@@ -1361,6 +1366,7 @@ void save_config() {
     sprintf(pathname, "%s\\pico-nes.cfg", HOME_DIR);
     FIL fd;
     FRESULT fr = f_open(&fd, pathname, FA_CREATE_ALWAYS | FA_WRITE);
+    if (fr != FR_OK) return;
     UINT bw;
     f_write(&fd, &settings, sizeof(settings), &bw);
     f_close(&fd);
@@ -1433,6 +1439,8 @@ const MenuItem menu_items[] = {
     { "" },
     { "TV system %s", ARRAY, &settings.tv_system, nullptr, 1, { "PAL ", "NTSC" } },
     { "Colors: %s", ARRAY, &settings.tv_color, nullptr, 1, { "NO ", "YES" } },
+    { "Shift Lines: %s", ARRAY, &settings.tv_shift_lines, nullptr, 1, { "NO ", "YES" } },
+    { "Shift half frame: %s", ARRAY, &settings.tv_shift_half_frame, nullptr, 1, { "NO ", "YES" } },
 #endif
     { "" },
     { "NES Palette: %s", ARRAY, &settings.nes_palette, nullptr, 1, { "Default ", "Colorful" } },
@@ -1632,7 +1640,8 @@ int menu(bool opened_by_hotkey) {
     }
     graphics_set_flashmode(settings.flash_line, settings.flash_frame);
 #if SOFTTV
-    graphics_set_tv(settings.tv_system == 0, settings.tv_color);
+    graphics_set_tv(settings.tv_system == 0, settings.tv_color,
+                    settings.tv_shift_lines, settings.tv_shift_half_frame);
 #endif
     if (ROM) InfoNES_SetRegion(detect_nes_region()); // timing may have been changed in the menu
 
@@ -1918,7 +1927,8 @@ int main() {
     f_mkdir(HOME_DIR);
     load_config();
 #if SOFTTV
-    graphics_set_tv(settings.tv_system == 0, settings.tv_color);
+    graphics_set_tv(settings.tv_system == 0, settings.tv_color,
+                    settings.tv_shift_lines, settings.tv_shift_half_frame);
 #endif
 
     sem_init(&vga_start_semaphore, 0, 1);

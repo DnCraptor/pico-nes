@@ -1268,23 +1268,19 @@ static float tv_user_color_index = 1.0f; // user setting for the game picture
 
 void graphics_set_mode(const enum graphics_mode_t mode) {
     tv_out_mode.mode_bpp = mode;
-    // A TV standard is a coherent timing set, not independent knobs
-    if (tv_out_mode.tv_system == g_TV_OUT_PAL) {
-        tv_out_mode.N_lines = _624_lines;
-        tv_out_mode.c_freq = _4433619;
-    } else {
-        tv_out_mode.N_lines = _524_lines;
-        tv_out_mode.c_freq = _3579545;
-    }
-    tv_out_mode.cb_sync_PI_shift_lines = false;
-    tv_out_mode.cb_sync_PI_shift_half_frame = true;
     // menu text stays monochrome (sharper), the game picture follows the setting
     tv_out_mode.color_index = TEXTMODE_DEFAULT == mode ? 0.0f : tv_user_color_index;
     graphics_set_modeTV(tv_out_mode);
     clrScr(0);
 }
 
-void graphics_set_tv(bool pal, bool color) {
+void graphics_set_tv(bool pal, bool color, bool shift_lines, bool shift_half_frame) {
+    // Set the complete timing set before graphics_init() on core 1, too.
     tv_out_mode.tv_system = pal ? g_TV_OUT_PAL : g_TV_OUT_NTSC;
+    tv_out_mode.N_lines = pal ? _624_lines : _524_lines;
+    tv_out_mode.c_freq = pal ? _4433619 : _3579545;
+    tv_out_mode.cb_sync_PI_shift_lines = shift_lines;
+    tv_out_mode.cb_sync_PI_shift_half_frame = shift_half_frame;
     tv_user_color_index = color ? 1.0f : 0.0f;
+    tv_out_mode.color_index = TEXTMODE_DEFAULT == tv_out_mode.mode_bpp ? 0.0f : tv_user_color_index;
 }
