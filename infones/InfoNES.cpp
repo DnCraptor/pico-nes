@@ -1990,7 +1990,7 @@ void load_state(const char * rom_filename)
     f_read(&fd, SRAM, SRAM_SIZE, &br);
     f_read(&fd, PPURAM, PPURAM_SIZE, &br);
     f_read(&fd, SPRRAM, SPRRAM_SIZE, &br);
-    f_read(&fd, *PPUBANK, 16 * sizeof(*PPUBANK), &br);
+    f_lseek(&fd, f_tell(&fd) + sizeof(PPUBANK));
     f_read(&fd, ChrBuf, 256 * 2 * 8 * 8 , &br);
     f_read(&fd, &ROMBANK0, 4, &br);
     f_read(&fd, &ROMBANK1, 4, &br);
@@ -2079,11 +2079,9 @@ void load_state(const char * rom_filename)
         f_read(&fd, &Map4_IRQ_Present_Vbl, 1, &br);
     }
     if (CHRRAM_Ext_Pages)
-    {
         f_read(&fd, CHRRAM_Ext, CHRRAM_Ext_Pages * 0x400, &br);
-        // the PPU banks point into CHRRAM_Ext by the restored registers
-        if (MapperNo == 4)
-            Map4_Set_PPU_Banks();
-    }
+
+    if (MapperNo == 4)
+        Map4_Set_PPU_Banks();
     f_close(&fd);
 }

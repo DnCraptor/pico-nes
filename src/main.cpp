@@ -1466,6 +1466,7 @@ const MenuItem menu_items[] = {
     { "Load state: %i", INT, &save_slot, &load, 5 },
     { "" },
     { "Back to ROM select", ROM_SELECT },
+    { "Hard Reset", RESET },
     { "Return to game", RETURN },
 };
 #define MENU_ITEMS_NUMBER (sizeof(menu_items) / sizeof (MenuItem))
@@ -1601,8 +1602,26 @@ int menu(bool opened_by_hotkey) {
                             exit = true;
                         break;
                     case RESET:
-                        if (activate)
-                            nes_safe_reset();
+                        if (activate) {
+                            // START held during pico-launcher boot selects USB update mode.
+                            while (menu_buttons() & MENU_BTN_START) sleep_ms(10);
+                            prev_buttons = menu_buttons();
+                            FILINFO marker;
+                            FRESULT fr = f_stat("/.firmware", &marker);
+                            if (fr == FR_OK && !(marker.fattrib & AM_DIR))
+                                fr = f_unlink("/.firmware");
+                            if (fr == FR_OK || fr == FR_NO_FILE) {
+                                save_config();
+                                f_unmount("");
+                                nes_safe_reset();
+                            } else {
+                                printf("E removing /.firmware: %d\n", (int)fr);
+                                draw_text("Cannot remove /.firmware", 1, TEXTMODE_ROWS - 1, 12, 1);
+                                sleep_ms(1300);
+                                last_visible_count = -1;
+                                prev_buttons = menu_buttons();
+                            }
+                        }
                         break;
                     case ROM_SELECT:
                         if (activate) {
