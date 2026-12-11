@@ -18,6 +18,7 @@
 
 #include "main.h"
 #include "psram.h"
+#include "game_genie.h"
 
 #include <InfoNES.h>
 #include <InfoNES_System.h>
@@ -76,7 +77,8 @@ enum menu_type_e {
     RESET,
     RETURN,
     ROM_SELECT,
-    USB_DEVICE
+    USB_DEVICE,
+    CHEATS
 };
 
 struct semaphore vga_start_semaphore;
@@ -349,6 +351,11 @@ input_bits_t keyboard_bits = { false, false, false, false, false, false, false, 
 input_bits_t gamepad1_bits = { false, false, false, false, false, false, false, false };
 static input_bits_t gamepad2_bits = { false, false, false, false, false, false, false, false };
 
+static bool cheats_available = false;
+static GameGenie::LoadResult cheat_load_result = GameGenie::LoadResult::Missing;
+static volatile bool kbd_gg_mode = false;
+static volatile int kbd_gg_key = -1;
+
 #if USE_NESPAD
 
 void nespad_tick() {
@@ -398,6 +405,26 @@ static volatile bool kbd_end = false;
 
 void __not_in_flash_func(process_kbd_report)(hid_keyboard_report_t const* report,
                                              hid_keyboard_report_t const* prev_report) {
+    if (kbd_gg_mode) {
+        // Letter keys overlap normal controller bindings (A, S, Z, X, O, P).
+        // Do not let typing a Game Genie code move or close the editor.
+        keyboard_bits.start = isInReport(report, HID_KEY_ENTER) || isInReport(report, HID_KEY_KEYPAD_ENTER);
+        keyboard_bits.select = isInReport(report, HID_KEY_BACKSPACE) || isInReport(report, HID_KEY_KEYPAD_ADD);
+        keyboard_bits.b = isInReport(report, HID_KEY_ESCAPE);
+        keyboard_bits.a = false;
+        keyboard_bits.up = isInReport(report, HID_KEY_ARROW_UP);
+        keyboard_bits.down = isInReport(report, HID_KEY_ARROW_DOWN);
+        keyboard_bits.left = isInReport(report, HID_KEY_ARROW_LEFT);
+        keyboard_bits.right = isInReport(report, HID_KEY_ARROW_RIGHT);
+        for (unsigned char key : report->keycode) {
+            if (key >= HID_KEY_A && key <= HID_KEY_Z &&
+                (!prev_report || !isInReport(prev_report, key))) {
+                kbd_gg_key = 'A' + key - HID_KEY_A;
+                break;
+            }
+        }
+        return;
+    }
     keyboard_bits.start = isInReport(report, HID_KEY_ENTER) || isInReport(report, HID_KEY_KEYPAD_ENTER);
     keyboard_bits.select = isInReport(report, HID_KEY_BACKSPACE) || isInReport(report, HID_KEY_ESCAPE) || isInReport(report, HID_KEY_KEYPAD_ADD);
     if (settings.swap_ab) {
@@ -1331,15 +1358,24 @@ static BYTE detect_nes_region() {
 }
 
 int InfoNES_Video() {
+    game_genie.clear();
+    cheats_available = false;
+    cheat_load_result = GameGenie::LoadResult::Missing;
     if (!parseROM(reinterpret_cast<const uint8_t *>(rom))) {
         menu();
         return 0; // TODO: 1?
     }
+    // Load before CPU reset so that even reset-vector reads see enabled codes.
+#ifndef BUILD_IN_GAMES
+    cheat_load_result = game_genie.load(rom_filename);
+#endif
     InfoNES_SetRegion(detect_nes_region());
     if (InfoNES_Reset() < 0) {
+        game_genie.clear();
         menu();
         return 1; // TODO: ?
     }
+    cheats_available = true;
     set_game_graphics_mode();
     return 0;
 }
@@ -1461,7 +1497,7 @@ const MenuItem menu_items[] = {
     { "" },
     { "NES Palette: %s", ARRAY, &settings.nes_palette, nullptr, 1, { "Default ", "Colorful" } },
     { "Timing: %s", ARRAY, &settings.nes_timing, nullptr, 3, { "Auto ", "NTSC ", "PAL  ", "Dendy" } },
-    { "" },
+    { "Game Genie", CHEATS },
     { "Save state: %i", INT, &save_slot, &save, 5 },
     { "Load state: %i", INT, &save_slot, &load, 5 },
     { "" },
@@ -1472,6 +1508,7 @@ const MenuItem menu_items[] = {
 #define MENU_ITEMS_NUMBER (sizeof(menu_items) / sizeof (MenuItem))
 
 static bool menu_item_visible(const MenuItem& item) {
+    if (item.type == CHEATS) return cheats_available;
 #ifdef VGA
     if (item.visibility == MENU_VGA_ONLY)
         return SELECT_VGA;
@@ -1501,6 +1538,102 @@ static uint8_t menu_buttons() {
     if (gamepad1_bits.select || keyboard_bits.select) buttons |= MENU_BTN_SELECT;
     if (gamepad1_bits.b || keyboard_bits.b) buttons |= MENU_BTN_BACK;
     return buttons;
+}
+
+static void cheat_add_menu() {
+    static constexpr char alphabet[] = "APZLGITYEOXUKSVN";
+    uint8_t digits[8] = {};
+    unsigned count = 8, cursor = 0;
+    uint8_t previous = menu_buttons();
+    const char* message = "";
+    kbd_gg_key = -1;
+    kbd_gg_mode = true;
+    draw_window("Enter Game Genie code", 0, 0, TEXTMODE_COLS, TEXTMODE_ROWS);
+    draw_text("Arrows: edit/move  Select: length", 1, 6, 7, 0);
+    draw_text("Start: add  B/Esc: back", 1, 7, 7, 0);
+    draw_text("Type letters or use arrows", 1, 8, 7, 0);
+    for (;;) {
+        const uint8_t held = menu_buttons();
+        const uint8_t pressed = held & ~previous;
+        previous = held;
+        if (pressed & MENU_BTN_BACK) break;
+        if (pressed & MENU_BTN_SELECT) {
+            count = count == 8 ? 6 : 8;
+            if (cursor >= count) cursor = count - 1;
+        }
+        if (pressed & MENU_BTN_LEFT) cursor = (cursor + count - 1) % count;
+        if (pressed & MENU_BTN_RIGHT) cursor = (cursor + 1) % count;
+        if (pressed & MENU_BTN_UP) digits[cursor] = (digits[cursor] + 1) & 15;
+        if (pressed & MENU_BTN_DOWN) digits[cursor] = (digits[cursor] + 15) & 15;
+        const int key = kbd_gg_key;
+        if (key >= 0) {
+            kbd_gg_key = -1;
+            const char* digit = strchr(alphabet, key);
+            if (digit) {
+                digits[cursor] = digit - alphabet;
+                cursor = (cursor + 1) % count;
+            }
+        }
+        if (pressed || key >= 0) message = "";
+        char code[9];
+        for (unsigned i = 0; i < count; ++i) code[i] = alphabet[digits[i]];
+        code[count] = '\0';
+        if (pressed & MENU_BTN_START) {
+            if (game_genie.add_manual(code)) break;
+            message = "Invalid code or cheat list full";
+        }
+        char line[33];
+        snprintf(line, sizeof line, "%-32s", message);
+        draw_text(line, 1, 10, 12, 0);
+        snprintf(line, sizeof line, "%-8s", code);
+        draw_text(line, 1, 3, 7, 0);
+        char selected[] = {code[cursor], '\0'};
+        draw_text(selected, 1 + cursor, 3, 0, 15);
+        sleep_ms(25);
+    }
+    kbd_gg_mode = false;
+    kbd_gg_key = -1;
+}
+
+static void cheat_menu() {
+    unsigned cursor = 0, offset = 0;
+    const unsigned rows = TEXTMODE_ROWS - 3;
+    uint8_t previous = menu_buttons();
+    draw_window("Game Genie", 0, 0, TEXTMODE_COLS, TEXTMODE_ROWS);
+    for (;;) {
+        const uint8_t held = menu_buttons();
+        const uint8_t pressed = held & ~previous;
+        previous = held;
+        if (pressed & (MENU_BTN_BACK | MENU_BTN_SELECT)) return;
+        if ((pressed & MENU_BTN_DOWN) && cursor < game_genie.count()) ++cursor;
+        if ((pressed & MENU_BTN_UP) && cursor) --cursor;
+        if (cursor < offset) offset = cursor;
+        if (cursor >= offset + rows) offset = cursor - rows + 1;
+        if (pressed & MENU_BTN_START) {
+            if (cursor) game_genie.toggle(cursor - 1);
+            else {
+                cheat_add_menu();
+                previous = menu_buttons();
+                draw_window("Game Genie", 0, 0, TEXTMODE_COLS, TEXTMODE_ROWS);
+            }
+        }
+        const char* add = "Add code...";
+        if (cheat_load_result == GameGenie::LoadResult::Error) add = "Add code... (.cht read error)";
+        if (cheat_load_result == GameGenie::LoadResult::Limited) add = "Add code... (.cht limit reached)";
+        const int width = TEXTMODE_COLS - 2;
+        char line[TEXTMODE_COLS + 1];
+        for (unsigned row = 0; row < rows; ++row) {
+            const unsigned item = offset + row;
+            if (!item) snprintf(line, sizeof line, "%-*.*s", width, width, add);
+            else if (item <= game_genie.count())
+                snprintf(line, sizeof line, "[%c] %-*.*s", game_genie.enabled(item - 1) ? 'X' : ' ',
+                         width - 4, width - 4, game_genie.label(item - 1));
+            else snprintf(line, sizeof line, "%-*s", width, "");
+            draw_text(line, 1, row + 1, item == cursor ? 0 : 7, item == cursor ? 15 : 0);
+        }
+        draw_text("Start: select  B/Select: back", 1, TEXTMODE_ROWS - 2, 7, 0);
+        sleep_ms(25);
+    }
 }
 
 int menu(bool opened_by_hotkey) {
@@ -1572,6 +1705,12 @@ int menu(bool opened_by_hotkey) {
             }
             const MenuItem* item = &menu_items[i];
             if (i == current_item) {
+                if (item->type == CHEATS && activate) {
+                    cheat_menu();
+                    prev_buttons = menu_buttons();
+                    last_visible_count = -1;
+                    break; // redraw the main menu on the next iteration
+                }
                 switch (item->type) {
                     case INT:
                     case ARRAY:

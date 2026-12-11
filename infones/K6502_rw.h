@@ -17,6 +17,7 @@
 #include "InfoNES.h"
 #include "InfoNES_System.h"
 #include "InfoNES_pAPU.h"
+#include "game_genie.h"
 #include <pico.h>
 #include <stdio.h>
 
@@ -70,7 +71,8 @@ static inline BYTE __not_in_flash_func(K6502_Read)(WORD wAddr)
 
   if (wAddr >= 0x8000)
   {
-    return ROMBANK[(wAddr - 0x8000) >> 13][wAddr & 0x1fff];
+    const BYTE original = ROMBANK[(wAddr - 0x8000) >> 13][wAddr & 0x1fff];
+    return game_genie.patch(wAddr, original);
   }
 
   switch (wAddr & 0xe000)
@@ -401,20 +403,19 @@ static inline void __not_in_flash_func(K6502_Write)(WORD wAddr, BYTE byData)
         break;
 
       case 0x4: /* ROM BANK 0 */
-        InfoNES_MemoryCopy(SPRRAM, &ROMBANK0[((WORD)byData << 8) & 0x1fff], SPRRAM_SIZE);
-        break;
-
       case 0x5: /* ROM BANK 1 */
-        InfoNES_MemoryCopy(SPRRAM, &ROMBANK1[((WORD)byData << 8) & 0x1fff], SPRRAM_SIZE);
-        break;
-
       case 0x6: /* ROM BANK 2 */
-        InfoNES_MemoryCopy(SPRRAM, &ROMBANK2[((WORD)byData << 8) & 0x1fff], SPRRAM_SIZE);
-        break;
-
       case 0x7: /* ROM BANK 3 */
-        InfoNES_MemoryCopy(SPRRAM, &ROMBANK3[((WORD)byData << 8) & 0x1fff], SPRRAM_SIZE);
+      {
+        const WORD address = (WORD)byData << 8;
+        const BYTE* source = &ROMBANK[(address - 0x8000) >> 13][address & 0x1fff];
+        if (!game_genie.has_page(address))
+          InfoNES_MemoryCopy(SPRRAM, const_cast<BYTE*>(source), SPRRAM_SIZE);
+        else
+          for (unsigned i = 0; i < SPRRAM_SIZE; ++i)
+            SPRRAM[i] = game_genie.patch(address + i, source[i]);
         break;
+      }
       }
       break;
 
