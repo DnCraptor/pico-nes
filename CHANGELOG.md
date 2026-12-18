@@ -1,3 +1,10 @@
+# Unreleased
+- Quick save / load from gamepads (both ports and USB XInput): START + DOWN saves, START + UP loads (current slot)
+- Ctrl + F1..F8 / Alt + F1..F8 now save / load once per key press (no repeated saves while held or when Ctrl / Alt is released first)
+- USB keyboard: Ctrl / Alt detection fixed, so Ctrl / Alt + Fx and Ctrl + Alt + Del work
+- README: controls section for gamepad and keyboard
+
+
 # v3.0.0 
 - VGA / HDMI / TFT / TV Out composite outputs added
 - File browser reworked 
