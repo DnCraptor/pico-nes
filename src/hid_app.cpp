@@ -181,8 +181,9 @@ static void process_kbd_report(hid_keyboard_report_t const *report)
   keyboard_bits.left = b7 || b1 || find_key_in_report(report, HID_KEY_ARROW_LEFT) || find_key_in_report(report, HID_KEY_A) || find_key_in_report(report, HID_KEY_KEYPAD_4);
   keyboard_bits.right = b9 || b3 || find_key_in_report(report, HID_KEY_ARROW_RIGHT)  || find_key_in_report(report, HID_KEY_D) || find_key_in_report(report, HID_KEY_KEYPAD_6);
 
-  altPressed = find_key_in_report(report, HID_KEY_ALT_LEFT) || find_key_in_report(report, HID_KEY_ALT_RIGHT);
-  ctrlPressed = find_key_in_report(report, HID_KEY_CONTROL_LEFT) || find_key_in_report(report, HID_KEY_CONTROL_RIGHT);
+  // USB HID keyboard reports carry Ctrl/Alt in the modifier byte, not in keycode[].
+  altPressed = (report->modifier & (KEYBOARD_MODIFIER_LEFTALT | KEYBOARD_MODIFIER_RIGHTALT)) != 0;
+  ctrlPressed = (report->modifier & (KEYBOARD_MODIFIER_LEFTCTRL | KEYBOARD_MODIFIER_RIGHTCTRL)) != 0;
 
     
   if (altPressed && ctrlPressed && find_key_in_report(report, HID_KEY_DELETE)) {
