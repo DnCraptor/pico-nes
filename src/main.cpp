@@ -501,6 +501,39 @@ int save_slot = 0;
 bool load();
 bool save();
 
+// Buttons of a gamepad hidden from the game after a quick save/load combo.
+struct quick_mask_t {
+    bool start;
+    bool up;
+    bool down;
+};
+static quick_mask_t quick_mask1 = {};
+static quick_mask_t quick_mask2 = {};
+
+static void quick_save_load(input_bits_t& pad, quick_mask_t& mask) {
+    // A masked button stays masked until it is released.
+    if (!pad.start) mask.start = false;
+    if (!pad.up) mask.up = false;
+    if (!pad.down) mask.down = false;
+
+    // START+SELECT is the menu hotkey; UP+DOWN together is ambiguous.
+    // mask.start set means this START press has already been used.
+    if (pad.start && !pad.select && !mask.start && pad.up != pad.down) {
+        if (pad.down) {
+            save();
+        } else {
+            load();
+        }
+        mask.start = true;
+        mask.up = pad.up;
+        mask.down = pad.down;
+    }
+
+    if (mask.start) pad.start = false;
+    if (mask.up) pad.up = false;
+    if (mask.down) pad.down = false;
+}
+
 void InfoNES_PadState(DWORD* pdwPad1, DWORD* pdwPad2, DWORD* pdwSystem) {
     static constexpr int LEFT = 1 << 6;
     static constexpr int RIGHT = 1 << 7;
@@ -521,6 +554,16 @@ void InfoNES_PadState(DWORD* pdwPad1, DWORD* pdwPad2, DWORD* pdwSystem) {
         }
     }
 
+    // Quick save/load from joysticks: START+DOWN saves, START+UP loads
+    // (current slot, same files as Ctrl/Alt+Fx and the menu).
+    // Not used by real games. After the action START/UP/DOWN of that pad are
+    // hidden from the game until each one is released, so neither the combo
+    // nor its release reaches the game.
+    input_bits_t pad1 = gamepad1_bits;
+    input_bits_t pad2 = gamepad2_bits;
+    quick_save_load(pad1, quick_mask1);
+    quick_save_load(pad2, quick_mask2);
+
     input_bits_t player1_state = {};
     input_bits_t player2_state = {};
     switch (settings.player_1_input) {
@@ -528,13 +571,13 @@ void InfoNES_PadState(DWORD* pdwPad1, DWORD* pdwPad2, DWORD* pdwSystem) {
             player1_state = keyboard_bits;
             break;
         case GAMEPAD1:
-            player1_state = gamepad1_bits;
+            player1_state = pad1;
             break;
         case GAMEPAD2:
-            player1_state = gamepad2_bits;
+            player1_state = pad2;
             break;
         case COMBINED:
-            player1_state = keyboard_bits | gamepad1_bits;
+            player1_state = keyboard_bits | pad1;
             break;
     }
     switch (settings.player_2_input) {
@@ -542,13 +585,13 @@ void InfoNES_PadState(DWORD* pdwPad1, DWORD* pdwPad2, DWORD* pdwSystem) {
             player2_state = keyboard_bits;
             break;
         case GAMEPAD1:
-            player2_state = gamepad1_bits;
+            player2_state = pad1;
             break;
         case GAMEPAD2:
-            player2_state = gamepad2_bits;
+            player2_state = pad2;
             break;
         case COMBINED:
-            player2_state = keyboard_bits | gamepad1_bits;
+            player2_state = keyboard_bits | pad1;
             break;
     }
     int gamepad_state = (player1_state.left ? LEFT : 0) |
