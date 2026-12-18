@@ -395,7 +395,7 @@ static bool isInReport(hid_keyboard_report_t const* report, const unsigned char 
 extern "C" {
     volatile bool altPressed = false;
     volatile bool ctrlPressed = false;
-    volatile uint8_t fxPressedV = 0;
+    volatile uint8_t fxPressedV = 0; // 1..8 save slot, FX_LOAD | 1..8 load slot
 }
 
 static volatile bool kbd_page_up = false;
@@ -457,17 +457,16 @@ void __not_in_flash_func(process_kbd_report)(hid_keyboard_report_t const* report
     if (altPressed && ctrlPressed && isInReport(report, HID_KEY_DELETE)) {
         nes_safe_reset();
     }
+    // Ctrl/Alt + F1..F8: one event per F-key press (not repeated while held).
+    // Bit 7 marks load (Alt); the event is consumed by InfoNES_PadState().
     if (ctrlPressed || altPressed) {
-        uint8_t fxPressed = 0;
-        if (isInReport(report, HID_KEY_F1)) fxPressed = 1;
-        else if (isInReport(report, HID_KEY_F2)) fxPressed = 2;
-        else if (isInReport(report, HID_KEY_F3)) fxPressed = 3;
-        else if (isInReport(report, HID_KEY_F4)) fxPressed = 4;
-        else if (isInReport(report, HID_KEY_F5)) fxPressed = 5;
-        else if (isInReport(report, HID_KEY_F6)) fxPressed = 6;
-        else if (isInReport(report, HID_KEY_F7)) fxPressed = 7;
-        else if (isInReport(report, HID_KEY_F8)) fxPressed = 8;
-        fxPressedV = fxPressed;
+        for (uint8_t n = 1; n <= 8; ++n) {
+            const uint8_t key = HID_KEY_F1 + n - 1;
+            if (isInReport(report, key) && (!prev_report || !isInReport(prev_report, key))) {
+                fxPressedV = (uint8_t)(altPressed ? (FX_LOAD | n) : n);
+                break;
+            }
+        }
     }
 }
 
@@ -544,12 +543,13 @@ void InfoNES_PadState(DWORD* pdwPad1, DWORD* pdwPad2, DWORD* pdwSystem) {
     static constexpr int A = 1 << 0;
     static constexpr int B = 1 << 1;
 
-    if (fxPressedV) {
-        if (altPressed) {
-            save_slot = fxPressedV;
+    const uint8_t fx = fxPressedV;
+    if (fx) {
+        fxPressedV = 0;
+        save_slot = fx & ~FX_LOAD;
+        if (fx & FX_LOAD) {
             load();
-        } else if (ctrlPressed) {
-            save_slot = fxPressedV;
+        } else {
             save();
         }
     }

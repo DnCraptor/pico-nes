@@ -188,18 +188,17 @@ static void process_kbd_report(hid_keyboard_report_t const *report)
   if (altPressed && ctrlPressed && find_key_in_report(report, HID_KEY_DELETE)) {
     nes_safe_reset();
 }
-if (ctrlPressed || altPressed) {
-    uint8_t fxPressed = 0;
-    if (find_key_in_report(report, HID_KEY_F1)) fxPressed = 1;
-    else if (find_key_in_report(report, HID_KEY_F2)) fxPressed = 2;
-    else if (find_key_in_report(report, HID_KEY_F3)) fxPressed = 3;
-    else if (find_key_in_report(report, HID_KEY_F4)) fxPressed = 4;
-    else if (find_key_in_report(report, HID_KEY_F5)) fxPressed = 5;
-    else if (find_key_in_report(report, HID_KEY_F6)) fxPressed = 6;
-    else if (find_key_in_report(report, HID_KEY_F7)) fxPressed = 7;
-    else if (find_key_in_report(report, HID_KEY_F8)) fxPressed = 8;
-    fxPressedV = fxPressed;
-}
+  // Ctrl/Alt + F1..F8: one event per F-key press (not repeated while held).
+  // Bit 7 marks load (Alt); the event is consumed by InfoNES_PadState().
+  if (ctrlPressed || altPressed) {
+    for (uint8_t n = 1; n <= 8; ++n) {
+      const uint8_t key = HID_KEY_F1 + n - 1;
+      if (find_key_in_report(report, key) && !find_key_in_report(&prev_report, key)) {
+        fxPressedV = (uint8_t)(altPressed ? (FX_LOAD | n) : n);
+        break;
+      }
+    }
+  }
 
   //------------- example code ignore control (non-printable) key affects -------------//
   for(uint8_t i=0; i<6; i++)

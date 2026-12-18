@@ -1,3 +1,6 @@
+// fxPressedV: keyboard Ctrl/Alt + F1..F8 event; this bit marks load (Alt).
+#define FX_LOAD 0x80
+
 enum PALETTES {
     RGB333,
     RBG222,
