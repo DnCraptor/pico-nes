@@ -1678,6 +1678,55 @@ static const char *const *nes_browser_help(void *, size_t *count) {
 
 static bool browser_f10_menu = false;
 
+#if PICO_RP2040
+/* RP2040: the browser of Common allocates ~9 KB (a page of names and its
+   paths), and the emulator leaves the heap ~2 KB.  While the browser runs,
+   the screen is text and SCREEN holds only its first few KB: the rest serves
+   the browser's allocations on core 0 (pico-nes 312 kept its file list
+   there too).  Everything is freed before the browser returns. */
+#include <new>
+static volatile bool browser_arena_on = false;
+static uint8_t *browser_arena_next = nullptr;
+static unsigned browser_arena_live = 0;
+#define BROWSER_ARENA_BEGIN (&SCREEN[0][0] + 8192)
+#define BROWSER_ARENA_END (&SCREEN[0][0] + sizeof(SCREEN))
+
+static void *browser_arena_alloc(size_t n) {
+    if (!browser_arena_on || get_core_num() != 0) return nullptr;
+    if (!browser_arena_next) browser_arena_next = BROWSER_ARENA_BEGIN;
+    n = (n + 7u) & ~(size_t)7u;
+    if (n > (size_t)(BROWSER_ARENA_END - browser_arena_next)) return nullptr;
+    void *p = browser_arena_next;
+    browser_arena_next += n;
+    ++browser_arena_live;
+    return p;
+}
+
+static bool browser_arena_free(void *p) {
+    if ((uint8_t *)p < BROWSER_ARENA_BEGIN || (uint8_t *)p >= BROWSER_ARENA_END) return false;
+    if (browser_arena_live && --browser_arena_live == 0) browser_arena_next = nullptr;
+    return true;
+}
+
+void *operator new(size_t n) { void *p = browser_arena_alloc(n); return p ? p : malloc(n); }
+void *operator new[](size_t n) { void *p = browser_arena_alloc(n); return p ? p : malloc(n); }
+void *operator new(size_t n, const std::nothrow_t &) noexcept {
+    void *p = browser_arena_alloc(n);
+    return p ? p : malloc(n);
+}
+void *operator new[](size_t n, const std::nothrow_t &) noexcept {
+    void *p = browser_arena_alloc(n);
+    return p ? p : malloc(n);
+}
+void operator delete(void *p) noexcept { if (p && !browser_arena_free(p)) free(p); }
+void operator delete[](void *p) noexcept { if (p && !browser_arena_free(p)) free(p); }
+void operator delete(void *p, size_t) noexcept { if (p && !browser_arena_free(p)) free(p); }
+void operator delete[](void *p, size_t) noexcept { if (p && !browser_arena_free(p)) free(p); }
+#define BROWSER_ARENA(on) (browser_arena_on = (on))
+#else
+#define BROWSER_ARENA(on) ((void)0)
+#endif
+
 /* The browser in text mode.  in_game: opened over a running game, closing
    it goes back there.  Results: fb_action FB_ROM (a cartridge is loaded),
    FB_DEMO, FB_SETTINGS (browser_f10_menu), FB_PREVIOUS or a closed browser
@@ -1717,8 +1766,10 @@ static void filebrowser(const bool in_game) {
         uint32_t storage = CH_UI_STORAGE_FLASH;
         if (nes_psram_available() && nes_psram_size() != 0) storage |= CH_UI_STORAGE_PSRAM;
         ui_browser_set_storage_services(storage);
+        BROWSER_ARENA(true);
         const auto result = ui_video_bind(&video) ? ch_browser_run_ex(&callbacks, &options)
                                                   : CH_BROWSER_ERROR;
+        BROWSER_ARENA(false);
         ui_video_unbind();
         ui_input_flush();
         browser_active = false;
