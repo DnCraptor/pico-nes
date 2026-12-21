@@ -200,6 +200,14 @@ extern "C" void __no_inline_not_in_flash_func(nes_safe_reset)(void) {
     while (true) tight_loop_contents();
 }
 
+/* RAM is short on RP2040: one file object, one file info and one path for
+   the loader, the settings, the states, Demo and the menu.  They are used one
+   after another, never nested (and static: the menu runs on InfoNES' deep
+   stack). */
+static FIL nes_file;
+static FILINFO nes_info;
+static char nes_path[512];
+
 /* Common owns the one FATFS volume and keeps it mounted */
 static inline FRESULT sd_mount() { return ch_services_sd_mount() ? FR_OK : FR_NOT_READY; }
 
@@ -532,8 +540,10 @@ static volatile bool palette_default_requested = false;        // F9
 static volatile bool filebrowser_toggle_requested = false;     // F10
 static volatile bool browser_active = false;
 
-void __not_in_flash_func(process_kbd_report)(hid_keyboard_report_t const* report,
-                                             hid_keyboard_report_t const* prev_report) {
+/* Called by Common's keyboard poll (core1 loop, not an IRQ): from flash, it
+   took 5.8 KB of RP2040 RAM as __not_in_flash_func. */
+void process_kbd_report(hid_keyboard_report_t const* report,
+                        hid_keyboard_report_t const* prev_report) {
     altPressed = (report->modifier & (KEYBOARD_MODIFIER_LEFTALT | KEYBOARD_MODIFIER_RIGHTALT)) != 0;
     ctrlPressed = (report->modifier & (KEYBOARD_MODIFIER_LEFTCTRL | KEYBOARD_MODIFIER_RIGHTCTRL)) != 0;
     const bool reset_clocks = ctrlPressed && !altPressed && isInReport(report, HID_KEY_HOME);
@@ -1302,12 +1312,12 @@ void lock_start() {
 
 static void rom_loaded(const char *pathname);
 
-/* FatFs objects of the loader are static: core0 runs it from Demo and the
-   menu too, and a deep stack frame here ran past the 4 KB core0 stack in
-   the Gamate emulator. */
+/* FatFs objects of the loader are the shared static ones: core0 runs it
+   from Demo and the menu too, and a deep stack frame here ran past the 4 KB
+   core0 stack in the Gamate emulator. */
 bool filebrowser_loadfile(const char pathname[256]) {
-    static FIL file;
-    static FILINFO fileinfo;
+    FIL &file = nes_file;
+    FILINFO &fileinfo = nes_info;
     const int window_w = (int)TEXTMODE_COLS < 43 ? (int)TEXTMODE_COLS : 43;
     const int window_y = (TEXTMODE_ROWS - 5) / 2;
     const int window_x = ((int)TEXTMODE_COLS - window_w) / 2;
@@ -1497,7 +1507,7 @@ static bool demo_load_next_rom(const char *after_name) {
 
     while (true) {
         static DIR dir;       // static: a small core0 stack (see filebrowser_loadfile)
-        static FILINFO info;
+        FILINFO &info = nes_info;
         if (FR_OK != f_opendir(&dir, demo_dir))
             return false;
 
@@ -1517,9 +1527,8 @@ static bool demo_load_next_rom(const char *after_name) {
         if (!best[0])
             return false;
 
-        static char pathname[256];
-        if (snprintf(pathname, sizeof(pathname), "%s\\%s", demo_dir, best) >= (int)sizeof(pathname) ||
-            !filebrowser_loadfile(pathname)) {
+        if (snprintf(nes_path, 256, "%s\\%s", demo_dir, best) >= 256 ||
+            !filebrowser_loadfile(nes_path)) {
             snprintf(after, sizeof(after), "%s", best);
             continue;
         }
@@ -1935,7 +1944,7 @@ static void config_path(char *pathname, size_t size, bool mkdirs) {
 void load_config() {
     char pathname[256];
     config_path(pathname, sizeof(pathname), false);
-    static FIL fd;
+    FIL &fd = nes_file;
     if (f_open(&fd, pathname, FA_READ) == FR_OK ||
         f_open(&fd, "\\NES\\pico-nes.cfg", FA_READ) == FR_OK) {
         UINT br;
@@ -1955,7 +1964,7 @@ void load_config() {
 void save_config() {
     settings_sanitize();
     char pathname[256];
-    static FIL fd;
+    FIL &fd = nes_file;
     if (sd_mount() != FR_OK) return;
     config_path(pathname, sizeof(pathname), true);
     FRESULT fr = f_open(&fd, pathname, FA_CREATE_ALWAYS | FA_WRITE);
@@ -1998,7 +2007,7 @@ static bool write_game_palette_ini() {
         (unsigned)settings.nes_palette, (unsigned)settings.custom_base,
         (unsigned)settings.custom_hue, (unsigned)settings.custom_sat);
     if (len <= 0 || (size_t)len >= sizeof(data)) return false;
-    FIL file;
+    FIL &file = nes_file;
     if (FR_OK != f_open(&file, pathname, FA_CREATE_ALWAYS | FA_WRITE)) return false;
     UINT written = 0;
     const FRESULT fr = f_write(&file, data, (UINT)len, &written);
@@ -2009,7 +2018,7 @@ static bool write_game_palette_ini() {
 static bool load_game_palette_ini() {
     char pathname[256];
     if (!game_palette_ini_path(pathname, sizeof(pathname))) return false;
-    FIL file;
+    FIL &file = nes_file;
     if (FR_OK != f_open(&file, pathname, FA_READ)) return false;
     char data[160] = { 0 };
     UINT bytes_read = 0;
@@ -2067,7 +2076,7 @@ static bool game_ini_action() {
 static unsigned unlink_all_game_palettes() {
     static const char unlinked[] = CONFIG_DIR "/unlinked";
     static DIR dir;
-    static FILINFO info;
+    FILINFO &info = nes_info;
     static char from[300], to[320];
     unsigned moved = 0;
     if (sd_mount() != FR_OK) return 0;
@@ -2161,12 +2170,10 @@ static void state_path(char *path, size_t size) {
 
 /* Up to v3.1.2: \NES\<the cartridge path, _ for other characters>.save */
 static void legacy_state_path(char *path, size_t size) {
-    static char name[256];
-    if (save_slot) snprintf(name, sizeof(name), "%s_%d", rom_filename, save_slot);
-    else snprintf(name, sizeof(name), "%s", rom_filename);
     int n = snprintf(path, size, "\\NES\\");
-    for (const char *p = name; *p && n + 6 < (int)size; ++p)
+    for (const char *p = rom_filename; *p && n + 16 < (int)size; ++p)
         path[n++] = (isalpha((unsigned char)*p) || isdigit((unsigned char)*p)) ? *p : '_';
+    if (save_slot) n += snprintf(path + n, size - n, "_%d", save_slot);
     snprintf(path + n, size - n, ".save");
 }
 
@@ -2177,20 +2184,18 @@ bool save() {
     if (replay_mode == REPLAY_RECORD)
         replay_checkpoint();
     const replay_state_t replay_state = replay_make_state();
-    static char path[300]; // static: called on InfoNES' deep stack
-    state_path(path, sizeof(path));
+    state_path(nes_path, sizeof(nes_path));
     config_mkdirs();
-    return save_state(path, &replay_state, sizeof(replay_state));
+    return save_state(nes_path, &replay_state, sizeof(replay_state));
 }
 
 bool load() {
     if (!rom_filename || !rom_name[0]) return false;
     replay_state_t replay_state = {};
-    static char path[300]; // static: called on InfoNES' deep stack
-    state_path(path, sizeof(path));
-    if (!load_state(path, &replay_state, sizeof(replay_state))) {
-        legacy_state_path(path, sizeof(path)); // a state of an older version
-        if (!load_state(path, &replay_state, sizeof(replay_state))) return false;
+    state_path(nes_path, sizeof(nes_path));
+    if (!load_state(nes_path, &replay_state, sizeof(replay_state))) {
+        legacy_state_path(nes_path, sizeof(nes_path)); // a state of an older version
+        if (!load_state(nes_path, &replay_state, sizeof(replay_state))) return false;
     }
     replay_restore_state(replay_state); // the movie is cut at the state ("cancelled future")
     return true;
@@ -2273,7 +2278,7 @@ static void clocks_config_path(char* path, size_t size, bool mkdirs) {
 static bool clocks_load_config(clock_settings_t& result) {
     char path[256];
     clocks_config_path(path, sizeof path, false);
-    FIL file;
+    FIL &file = nes_file;
     if (f_open(&file, path, FA_READ) != FR_OK) return false;
     char data[128] = {};
     UINT got = 0;
@@ -2300,7 +2305,7 @@ static bool clocks_save_config() {
         (unsigned)clocks_now.cpu, (unsigned)clocks_now.flash, (unsigned)clocks_now.psram,
         (int)clocks_now.voltage);
     if (len <= 0 || len >= (int)sizeof data) return false;
-    FIL file;
+    FIL &file = nes_file;
     if (f_open(&file, path, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) return false;
     UINT written = 0;
     const FRESULT fr = f_write(&file, data, (UINT)len, &written);
@@ -2644,9 +2649,8 @@ int menu(bool opened_by_hotkey) {
     const uint8_t palette_before[4] = { settings.nes_palette, settings.custom_base,
                                         (uint8_t)(settings.custom_hue >> 1), settings.custom_sat };
     /* a launcher started this firmware (/.firmware): Hard Reset returns there */
-    static FILINFO marker; // static: the menu runs on InfoNES' deep stack
-    const bool return_to_launcher = f_stat("/.firmware", &marker) == FR_OK &&
-                                    !(marker.fattrib & AM_DIR);
+    const bool return_to_launcher = f_stat("/.firmware", &nes_info) == FR_OK &&
+                                    !(nes_info.fattrib & AM_DIR);
     // Consume the Start+Select combination which opened the menu. In
     // particular, releasing Enter before Backspace must NOT close it.
     bool wait_hotkey_release = opened_by_hotkey;
@@ -2757,9 +2761,8 @@ int menu(bool opened_by_hotkey) {
                         if (activate) {
                             if (menu_from_browser) {
                                 // the cartridge under the browser cursor (as R / P)
-                                static char path[sizeof(fb_location.directory) + sizeof(fb_location.filename)];
-                                snprintf(path, sizeof(path), "%s\\%s", fb_location.directory, fb_location.filename);
-                                const bool loaded = filebrowser_loadfile(path);
+                                snprintf(nes_path, sizeof(nes_path), "%s\\%s", fb_location.directory, fb_location.filename);
+                                const bool loaded = filebrowser_loadfile(nes_path);
                                 last_visible_count = -1;
                                 while (menu_buttons() & MENU_BTN_START) sleep_ms(10);
                                 prev_buttons = menu_buttons();

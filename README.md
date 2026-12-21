@@ -144,9 +144,9 @@ erased/programmed; reads through XIP leave it off.
 
 ## TODO:
 
-- [ ] RP2040 builds (m1p1, m2p1): static RAM does not fit (overflow ~11 KB
-  already in Version 312, ~20 KB with pico-launcher Common, gcc 13.2). Needs
-  a smaller CHR/mapper RAM layout or SCREEN shared with InfoNES buffers.
+- [ ] RP2040 builds: little RAM left (m1p1 TV-SOFT MinSizeRel: ~99 %, gcc
+  13.2), the -O3 builds (Release) do not fit. A smaller CHR/mapper RAM
+  layout (DRAM 40 KB, ChrBuf 32 KB) would give room.
 
 # Contributors
 ![GitHub Contributors Image](https://contrib.rocks/image?repo=xrip/pico-nes)
