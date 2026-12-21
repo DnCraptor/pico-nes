@@ -44,6 +44,7 @@ uint8_t INVERSION = 0;
 #define CHECK_BIT(var, pos) (((var)>>(pos)) & 1)
 
 static uint sm = 0;
+static uint32_t init_clk_hz = 0; // clk_sys of the serial clock divider
 static PIO pio = pio0;
 static uint st7789_chan;
 
@@ -141,6 +142,7 @@ void graphics_init() {
     const uint offset = pio_add_program(pio, &st7789_lcd_program);
     sm = pio_claim_unused_sm(pio, true);
     st7789_lcd_program_init(pio, sm, offset, TFT_DATA_PIN, TFT_CLK_PIN, SERIAL_CLK_DIV);
+    init_clk_hz = clock_get_hz(clk_sys);
 
     gpio_init(TFT_CS_PIN);
     gpio_init(TFT_DC_PIN);
@@ -310,3 +312,7 @@ void graphics_set_palette(const uint8_t i, const uint32_t color) {
     palette[i] = (uint16_t)color;
 }
 
+void __not_in_flash_func(adjust_clk)(void) {
+    if (init_clk_hz)
+        pio_sm_set_clkdiv(pio, sm, SERIAL_CLK_DIV * (float)clock_get_hz(clk_sys) / (float)init_clk_hz);
+}

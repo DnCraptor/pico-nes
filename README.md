@@ -16,20 +16,38 @@ Murmulator devboard have MicroSD card slot, PS/2 keyboard input and VGA output
 To get it working you should have an Murmulator (development) board with VGA output. Schematics available here at https://github.com/AlexEkb4ever/MURMULATOR_classical_scheme
 ![Murmulator Schematics](https://github.com/javavi/pico-infonesPlus/blob/main/assets/Murmulator-1_BSchem.JPG)
 
+# pico-launcher
+
+The file browser and the SD, keyboard and gamepad services come from the
+`launcher` submodule (pico-launcher Common), as in the Game Boy, WonderSwan,
+Gamate and Supervision emulators. Initialize it before building:
+
+```
+git submodule update --init launcher
+```
+
+A `.uf2` chosen in the browser is handed over to the launcher's Resident when
+the launcher started this firmware. Single-video RP2350 builds (VGA, TV,
+TV-SOFT, TFT) carry a matching Resident and install it once when started
+directly (BOOTSEL); the VGA-HDMI build finds its output at power-on, so the
+launcher is installed from its own release there.
+
 # Controls
 
 Player 1 / Player 2 input sources (keyboard, gamepad 1, gamepad 2 or keyboard + gamepad 1 combined) are selected in the in-game menu.
 "Swap AB <> BA" in the menu swaps A and B on both the keyboard and the gamepads.
 
-## Gamepad
-NES/Dendy gamepads (two ports) and USB XInput gamepads (gamepad 1) are supported.
+## Gamepads
+NES/Dendy/SNES gamepads (two ports), USB gamepads (XInput, DualShock 4 /
+DualSense, HID pads; gamepad 1) and the murmulator I2C joysticks on the NES
+connector (Wii, PCF8574/PCF8575 and MCP23017 button boards, NES and SEGA pads
+through them; found at power-on) are read by Common.
 
 | Gamepad | Action |
 |---|---|
-| D-pad / analog sticks (XInput) | D-pad |
+| D-pad / analog sticks (USB) | D-pad |
 | A, B, START, SELECT | NES buttons |
 | START + SELECT | Open the in-game menu |
-| Guide (XInput) | Same as START + SELECT |
 | START + DOWN | Quick save (current slot) |
 | START + UP | Quick load (current slot) |
 
@@ -37,7 +55,7 @@ Quick save/load works on both gamepads. Hold the direction first and then press 
 if START is pressed first, the game sees it alone for a frame and may pause.
 After a quick save/load, START/UP/DOWN of that gamepad are hidden from the game until released.
 
-## Keyboard (PS/2)
+## Keyboard (PS/2 or USB)
 
 | Keys | Action |
 |---|---|
@@ -49,27 +67,80 @@ After a quick save/load, START/UP/DOWN of that gamepad are hidden from the game 
 | Enter + Backspace (START + SELECT) | Open the in-game menu |
 | Ctrl + F1..F8 | Save to slot 1..8 (also makes it the current slot) |
 | Alt + F1..F8 | Load from slot 1..8 (also makes it the current slot) |
+| F6 | A random palette on the fly (shown only, nothing saved or linked) |
+| F7 | A random CUSTOM palette, linked to the game |
+| F8 | Link the palette on screen to the game |
+| F9 | Default palette |
+| F10 | Game -> browser -> settings -> game |
+| Ctrl + Home | Restart with the firmware's clocks (also: SELECT held at power-on) |
 | Ctrl + Alt + Del | Reboot the device |
 
 ## Saves
 Save states are stored on the SD card in the `NES` directory.
-The current slot is 0 at start-up: the menu Save/Load items always use slot 0,
-gamepad quick save/load uses the slot last selected with Ctrl/Alt + Fx (slot 0 until then).
+The current slot is 0 at start-up: the menu Save/Load items use the slot shown there,
+gamepad quick save/load uses the slot last selected with Ctrl/Alt + Fx or in the menu.
 
-## Menus and file browser
-Gamepad 1 and the keyboard both work here.
+## File browser (pico-launcher Common)
 
-| Button | File browser | In-game menu |
-|---|---|---|
-| UP / DOWN | Move cursor | Select item |
-| LEFT / RIGHT | Previous / next page | Change value |
-| START | Open file or directory | Activate item |
-| SELECT | Back | Close menu |
-| B | | Close menu |
-| PgUp / PgDn, Home / End (keyboard) | Half page up/down, first / last file | |
+| Key / button | Action |
+|---|---|
+| Enter / START | Open folder / run cartridge |
+| R / P | Record / play the input of the cartridge under the cursor |
+| SELECT / Backspace / Esc | Back to the previous cartridge |
+| Pad B / X | Demo of this folder |
+| F10 / START + SELECT | Settings |
+| F1 | Help (more keys) |
+
+## Menu (the murmHandheld order)
+Return to game, Save state, Load state, Reset to ROM select, Start recording
+game, Play recording game, Demo time / name OSD / timer OSD, Start Demo, the
+settings (players, Swap AB, volume, video options, NES Palette, Link palette
+to game, Timing, Game Genie, Clocks), Unlink all sticky game palettes, Hard
+Reset (Return to launcher when the launcher started this firmware) last.
+Items that need a running cartridge are grey without it. From the browser,
+Start / Play recording use the cartridge under the cursor.
+
+| Button | In-game menu |
+|---|---|
+| UP / DOWN | Select item |
+| LEFT / RIGHT | Change value |
+| START | Activate item |
+| SELECT / B / Esc | Close menu |
 
 In the Game Genie code editor: LEFT/RIGHT move the cursor, UP/DOWN change the letter,
 letters can be typed on the keyboard, SELECT toggles 6/8-letter codes, START adds the code, B (Esc on the keyboard) cancels.
+
+## Palettes
+NES Palette: Default and Colorful (pico-nes), the Mesen set (Mesen default,
+Unsaturated v6, YUV v3, Nestopia RGB, Composite Direct, NES Classic,
+Original Hardware, PVM Style, Sony CXA2025AS; from Mesen, GPL-3.0) and
+CUSTOM: a palette with its hue turned and its saturation scaled, brightness
+kept. A palette linked to a game (F7, F8, "Link palette to game") is stored
+in `/.config/nes/<game>.ini` and used for that game only; the settings keep
+their own palette. "Unlink all sticky game palettes" moves the `.ini` files
+to `/.config/nes/unlinked/`.
+
+## Recording and Demo
+A recording is the input of both NES pads from the cartridge's reset
+(`/.config/nes/replay/<game>.nmr`). A save state keeps the movie position:
+loading it during recording continues the movie from there. Demo plays the
+cartridges of a folder one after another for the "Demo time", with the name
+and the time left on screen (OSD).
+
+## Clocks
+Menu -> Clocks: CPU clock, voltage (RP2350), flash and PSRAM speed, applied at
+once and saved to `/.config/nes/<platform>/<video>/clocks.cfg` when they work.
+The default is the board's former fixed clock.
+
+## Activity LED
+The built-in LED is on only while the SD card is accessed or the flash is
+erased/programmed; reads through XIP leave it off.
+
+## TODO:
+
+- [ ] RP2040 builds (m1p1, m2p1): static RAM does not fit (overflow ~11 KB
+  already in Version 312, ~20 KB with pico-launcher Common, gcc 13.2). Needs
+  a smaller CHR/mapper RAM layout or SCREEN shared with InfoNES buffers.
 
 # Contributors
 ![GitHub Contributors Image](https://contrib.rocks/image?repo=xrip/pico-nes)

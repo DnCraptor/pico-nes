@@ -7,6 +7,7 @@
 #define NES_PSRAM_BASE ((uintptr_t)0x11000000u)
 #define NES_PSRAM_UNCACHED_BASE ((uintptr_t)0x15000000u)
 #define NES_PSRAM_MAX_SIZE (16u * 1024u * 1024u)
+#define NES_PSRAM_DEFAULT_MHZ 133u
 
 #ifdef __cplusplus
 extern "C" {
@@ -17,6 +18,9 @@ bool nes_psram_available(void);
 size_t nes_psram_size(void);
 int nes_psram_cs1_gpio(void);
 void nes_psram_prepare_reset(void);
+void nes_psram_reclock(void);
+void nes_psram_set_max_mhz(uint32_t mhz);
+uint32_t nes_psram_clock_hz(void);
 
 /* Ctrl+Alt+Del and all other watchdog resets use the same safe path. */
 void nes_safe_reset(void);

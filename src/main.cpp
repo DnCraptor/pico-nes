@@ -1,11 +1,14 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdarg>
+#include <cstdlib>
+#include <strings.h>
+#include <cmath>
+#include <pico/rand.h>
 
 #include "pico/multicore.h"
 #include "pico/stdlib.h"
 #include "hardware/pio.h"
-#include "hardware/i2c.h"
 #include "hardware/vreg.h"
 #include "hardware/watchdog.h"
 #include "hardware/clocks.h"
@@ -19,10 +22,12 @@
 #include "main.h"
 #include "psram.h"
 #include "game_genie.h"
+#include "activity_led.h"
+#include "clocks.h"
+#include "nes_master_palettes.h"
 
 #include <InfoNES.h>
 #include <InfoNES_System.h>
-#include <bsp/board_api.h>
 
 #include "InfoNES_Mapper.h"
 
@@ -30,42 +35,100 @@
 
 #include "audio.h"
 #include "ff.h"
-
-#if USE_PS2_KBD
-
-#include "ps2kbd_mrmltr.h"
-
-#endif
-#if USE_NESPAD
-
 #include "nespad.h"
-
+#include "browser_api.h"
+#include "resident_services.h"
+#include "resident_keyboard.h"
+#include "launcher_client.h"
+#if CH_EMBEDDED_RESIDENT
+#include <pico/runtime_init.h>
+#include "resident_activate_hw.h"
+#include "resident_direct_boot.h"
 #endif
+#include "ui/ui_input.h"
+#include "ui/ui_widgets.h"
 
 #pragma GCC optimize("Ofast")
 
 #define HOME_DIR (char*)"\\NES"
+#define CONFIG_DIR "/.config/nes"
 
-#ifdef BUILD_IN_GAMES
-#include "lzwSource.h"
-#include "lzw.h"
-size_t get_rom4prog_size() { return sizeof(rom); }
-#else
-#define FLASH_TARGET_OFFSET (1024 * 1024)
+extern "C" const uint8_t __flash_binary_end[];
+extern "C" char __flash_binary_start;
+
+/* pico-launcher: the Resident that started this image (if any) owns the
+   firmware flash; a .uf2 chosen in the browser is handed over to it. */
+static ch_launcher_owner_t launcher_owner;
+#if CH_EMBEDDED_RESIDENT
+extern "C" const uint32_t __vectors[];
+extern "C" void ch_application_menu_entry(void);
+static boot_info_t launcher_boot_info;
+static bool launcher_boot_info_valid;
+static ch_install_result_t launcher_install_result = CH_INSTALL_DENIED;
+static bool launcher_install_attempted;
+
+// Capture the ROM's original boot route before SDK bootrom reset or any
+// emulator initialization. No flash write or high-XIP probe at this stage.
+static void nes_capture_boot_info() {
+    launcher_boot_info_valid = rom_get_boot_info(&launcher_boot_info);
+}
+PICO_RUNTIME_INIT_FUNC_RUNTIME(nes_capture_boot_info, "00040");
+
+static bool nes_direct_boot() {
+    return ch_direct_boot_matches(launcher_boot_info_valid, launcher_boot_info.boot_type,
+        launcher_boot_info.partition, launcher_boot_info.tbyb_and_update_info,
+        launcher_boot_info.reboot_params[0], (uintptr_t)&__flash_binary_start,
+        (uintptr_t)__vectors, (const uint8_t *)__vectors,
+        (uintptr_t)__ch_resident_bundle_start__, (uintptr_t)&ch_application_menu_entry);
+}
+
+/* A direct (BOOTSEL) start installs the embedded Resident once */
+static void nes_install_resident() {
+    if (launcher_owner.command || !nes_direct_boot()) return;
+    launcher_install_attempted = true;
+    // One temporary internal SRAM sector, not the core0 stack.
+    auto *sector = (uint32_t *)malloc(CH_BUNDLE_SECTOR_SIZE);
+    if (!sector) {
+        launcher_install_result = CH_INSTALL_INVALID;
+        return;
+    }
+    launcher_install_result = ch_resident_activate_embedded(CH_INSTALL_DIRECT,
+        __vectors[1], CH_EMBEDDED_PROFILE, CH_EMBEDDED_VIDEO, CH_EMBEDDED_FLAGS, sector);
+    free(sector); // success reboots into Resident and never returns
+}
+#endif
+
+/* The cartridge in flash: one sector with its path, then the iNES image.
+   At 1 MiB as before (the cartridge of the previous firmware stays), or
+   after a larger firmware image. */
+static uint32_t flash_target_offset() {
+    const uint32_t end = ((((uintptr_t)__flash_binary_end - XIP_BASE) / FLASH_SECTOR_SIZE) + 4) * FLASH_SECTOR_SIZE;
+    return end > 1024u * 1024u ? end : 1024u * 1024u;
+}
+#define FLASH_TARGET_OFFSET flash_target_offset()
+
 /* Flash retains the last cartridge across power cycles.  A ROM loaded into
  * QSPI PSRAM replaces these pointers only until the next hardware reset. */
 static char psram_rom_filename[256];
-const char* rom_filename = (const char *)(XIP_BASE + FLASH_TARGET_OFFSET);
-const uint8_t* rom = (const uint8_t *)(XIP_BASE + FLASH_TARGET_OFFSET) + 4096;
-size_t get_rom4prog_size() { return FLASH_TARGET_OFFSET - 4096; }
+const char* rom_filename = nullptr;
+const uint8_t* rom = nullptr;
 
-class Decoder {
-};
-#endif
-uint32_t get_rom4prog() { return (uint32_t)rom; }
-bool cursor_blink_state = false;
-uint8_t CURSOR_X, CURSOR_Y = 0;
-uint8_t manager_started = false;
+/* The flash copy names a cartridge only with a plain NUL-terminated path */
+static bool flash_rom_valid() {
+    const char *name = (const char *)(XIP_BASE + FLASH_TARGET_OFFSET);
+    if (name[0] != '\\' && name[0] != '/') return false;
+    for (unsigned i = 1; i < 256; ++i) {
+        if (!name[i]) return true;
+        if ((uint8_t)name[i] < 0x20 || (uint8_t)name[i] == 0xff) return false;
+    }
+    return false;
+}
+
+static bool game_loaded = false;      // a cartridge is in flash/PSRAM
+static bool rom_image_damaged = false; // a failed flash write left a partial ROM
+static uint32_t game_load_generation = 0;
+static char rom_dir[256];              // the directory of the loaded cartridge (main: \NES)
+static char rom_name[80] = "";         // its file name
 
 enum menu_type_e {
     NONE,
@@ -74,10 +137,15 @@ enum menu_type_e {
     ARRAY,
     SAVE,
     LOAD,
-    RESET,
     RETURN,
     ROM_SELECT,
-    USB_DEVICE,
+    START_RECORD,
+    PLAY_RECORD,
+    START_DEMO,
+    CLOCKS,
+    GAME_INI,
+    UNLINK_ALL,
+    HARD_RESET,
     CHEATS
 };
 
@@ -88,7 +156,7 @@ uint8_t SCREEN[NES_DISP_HEIGHT][NES_DISP_WIDTH]; // 61440 bytes
 uint16_t linebuffer[256];
 
 SETTINGS settings = {
-    .version = 4,
+    .version = 5,
     .show_fps = false,
     .flash_line = true,
     .flash_frame = true,
@@ -103,10 +171,16 @@ SETTINGS settings = {
     .tv_color = true,
     .nes_timing = 0,
     .tv_shift_lines = 0,
-    .tv_shift_half_frame = 1
+    .tv_shift_half_frame = 1,
+    .demo_duration = 0,
+    .demo_name = 1,
+    .demo_timer = 1,
+    .custom_base = 0,
+    .custom_hue = 0,
+    .custom_sat = 100
 };
 
-/* All watchdog resets (including USB keyboard Ctrl+Alt+Del) take the same
+/* Ctrl+Alt+Del, Ctrl+Home, Hard Reset and the UF2 handoff take the same
  * route.  Drop clk_sys before VREG; release QMI CS1 first so PSRAM does not
  * remain in QPI mode across reset. */
 extern "C" void __no_inline_not_in_flash_func(nes_safe_reset)(void) {
@@ -125,15 +199,11 @@ extern "C" void __no_inline_not_in_flash_func(nes_safe_reset)(void) {
     while (true) tight_loop_contents();
 }
 
-static FATFS fs, fs1;
+/* Common owns the one FATFS volume and keeps it mounted */
+static inline FRESULT sd_mount() { return ch_services_sd_mount() ? FR_OK : FR_NOT_READY; }
 
-FATFS* getFlashInDriveFATFSptr() {
-    return &fs1;
-}
-
-FATFS* getSDCardFATFSptr() {
-    return &fs;
-}
+#define CLOCKS_RESET_MAGIC 0x4B4C4352u
+static volatile uint32_t __uninitialized_ram(clocks_reset_magic);
 
 i2s_config_t i2s_config;
 
@@ -299,7 +369,57 @@ const int __not_in_flash_func(NesPalette888)[] = {
     /**/
 };
 
+/* The palettes of the menu: Default and Colorful (pico-nes), the Mesen set
+   (nes_master_palettes.h), then CUSTOM: a base palette with its hue turned
+   and its saturation scaled, luma kept (YIQ), so a game stays readable. */
+#define NES_PALETTES (2 + NES_EXTRA_PALETTES)
+#define NES_PALETTE_CUSTOM NES_PALETTES
+
+static uint32_t nes_base_color(const uint8_t pal, const uint8_t i) {
+    if (pal < 2) return (uint32_t)NesPalette888[i + 64 * pal];
+    if (pal < NES_PALETTES) return nes_extra_palettes[pal - 2][i];
+    return (uint32_t)NesPalette888[i];
+}
+
+static uint32_t nes_turn_color(const uint32_t c, const uint16_t hue, const uint8_t sat) {
+    if (hue == 0 && sat == 100) return c;
+    const float r = (float)((c >> 16) & 0xff), g = (float)((c >> 8) & 0xff), b = (float)(c & 0xff);
+    const float y = 0.299f * r + 0.587f * g + 0.114f * b;
+    float i = 0.596f * r - 0.274f * g - 0.322f * b;
+    float q = 0.211f * r - 0.523f * g + 0.312f * b;
+    const float a = (float)hue * 3.14159265f / 180.0f, s = (float)sat / 100.0f;
+    const float ca = cosf(a) * s, sa = sinf(a) * s;
+    const float i2 = i * ca - q * sa, q2 = i * sa + q * ca;
+    i = i2; q = q2;
+    const float rgb[3] = { y + 0.956f * i + 0.621f * q, y - 0.272f * i - 0.647f * q,
+                           y - 1.106f * i + 1.703f * q };
+    uint32_t out = 0;
+    for (float v : rgb) {
+        const int n = (int)(v + 0.5f);
+        out = (out << 8) | (uint32_t)(n < 0 ? 0 : n > 255 ? 255 : n);
+    }
+    return out;
+}
+
+/* F6: a random turn of the palette in use, shown only (nothing saved or
+   linked, the menu's palette is kept); a new game or palette ends it. */
+static bool palette_temp_active = false;
+static uint16_t palette_temp_hue = 0;
+static uint8_t palette_temp_sat = 100;
+
 void updatePalette(PALETTES palette) {
+    uint8_t base = settings.nes_palette;
+    uint16_t hue = 0;
+    uint8_t sat = 100;
+    if (base >= NES_PALETTE_CUSTOM) {
+        base = settings.custom_base < NES_PALETTES ? settings.custom_base : 0;
+        hue = settings.custom_hue;
+        sat = settings.custom_sat;
+    }
+    if (palette_temp_active) {
+        hue = palette_temp_hue;
+        sat = palette_temp_sat;
+    }
     // VGA RGB222 explicitly reduces the NES palette to the resistor DAC levels.
     // HDMI, composite TV and TFT must always receive unquantized RGB888.
     bool vga_rgb222 = false;
@@ -307,11 +427,11 @@ void updatePalette(PALETTES palette) {
     vga_rgb222 = SELECT_VGA && palette != RGB333;
 #endif
     for (uint8_t i = 0; i < 64; i++) {
+        const uint32_t c = nes_turn_color(nes_base_color(base, i), hue, sat);
         if (!vga_rgb222) {
-            graphics_set_palette(i, NesPalette888[i + (64 * settings.nes_palette)]);
+            graphics_set_palette(i, c);
         }
         else {
-            uint32_t c = NesPalette888[i + (64 * settings.nes_palette)];
             uint8_t r = (c >> (16 + 6)) & 0x3;
             uint8_t g = (c >> (8 + 6)) & 0x3;
             uint8_t b = (c >> (0 + 6)) & 0x3;
@@ -321,6 +441,11 @@ void updatePalette(PALETTES palette) {
             graphics_set_palette(i, RGB888(r, g, b));
         }
     }
+}
+
+static void palette_random_turn(uint16_t &hue, uint8_t &sat) {
+    hue = (uint16_t)(30 + get_rand_32() % 300);  // a visible turn
+    sat = (uint8_t)(70 + get_rand_32() % 71);    // 70..140 %
 }
 
 struct input_bits_t {
@@ -334,14 +459,14 @@ struct input_bits_t {
     bool down: true;
     input_bits_t operator |(const input_bits_t& o) {
         input_bits_t res = {
-            a      | o.a,
-            b      | o.b,
-            select | o.select,
-            start  | o.start,
-            right  | o.right,
-            left   | o.left,
-            up     | o.up,
-            down   | o.down
+            a      || o.a,
+            b      || o.b,
+            select || o.select,
+            start  || o.start,
+            right  || o.right,
+            left   || o.left,
+            up     || o.up,
+            down   || o.down
         };
         return res;
     }
@@ -356,10 +481,8 @@ static GameGenie::LoadResult cheat_load_result = GameGenie::LoadResult::Missing;
 static volatile bool kbd_gg_mode = false;
 static volatile int kbd_gg_key = -1;
 
-#if USE_NESPAD
-
 void nespad_tick() {
-    nespad_read();
+    ch_services_gamepad_poll(); // NES/SNES pads, I2C joysticks, USB pads (Common)
 
     gamepad1_bits.a = settings.swap_ab ? (nespad_state & DPAD_B) != 0 : (nespad_state & DPAD_A) != 0;
     gamepad1_bits.b = settings.swap_ab ? (nespad_state & DPAD_A) != 0 : (nespad_state & DPAD_B) != 0;
@@ -380,9 +503,7 @@ void nespad_tick() {
     gamepad2_bits.left = (nespad_state2 & DPAD_LEFT) != 0;
     gamepad2_bits.right = (nespad_state2 & DPAD_RIGHT) != 0;
 }
-#endif
 
-#if USE_PS2_KBD
 static bool isInReport(hid_keyboard_report_t const* report, const unsigned char keycode) {
     for (unsigned char i: report->keycode) {
         if (i == keycode) {
@@ -392,19 +513,36 @@ static bool isInReport(hid_keyboard_report_t const* report, const unsigned char 
     return false;
 }
 
+static bool key_pressed(hid_keyboard_report_t const* report, hid_keyboard_report_t const* prev,
+                        const unsigned char keycode) {
+    return isInReport(report, keycode) && (!prev || !isInReport(prev, keycode));
+}
+
 extern "C" {
     volatile bool altPressed = false;
     volatile bool ctrlPressed = false;
     volatile uint8_t fxPressedV = 0; // 1..8 save slot, FX_LOAD | 1..8 load slot
 }
 
-static volatile bool kbd_page_up = false;
-static volatile bool kbd_page_down = false;
-static volatile bool kbd_home = false;
-static volatile bool kbd_end = false;
+static volatile bool palette_random_requested = false;         // F6
+static volatile bool palette_random_persist_requested = false; // F7
+static volatile bool palette_save_requested = false;           // F8
+static volatile bool palette_default_requested = false;        // F9
+static volatile bool filebrowser_toggle_requested = false;     // F10
+static volatile bool browser_active = false;
 
 void __not_in_flash_func(process_kbd_report)(hid_keyboard_report_t const* report,
                                              hid_keyboard_report_t const* prev_report) {
+    altPressed = (report->modifier & (KEYBOARD_MODIFIER_LEFTALT | KEYBOARD_MODIFIER_RIGHTALT)) != 0;
+    ctrlPressed = (report->modifier & (KEYBOARD_MODIFIER_LEFTCTRL | KEYBOARD_MODIFIER_RIGHTCTRL)) != 0;
+    const bool reset_clocks = ctrlPressed && !altPressed && isInReport(report, HID_KEY_HOME);
+    if (reset_clocks || (altPressed && ctrlPressed && isInReport(report, HID_KEY_DELETE))) {
+        if (reset_clocks) {
+            clocks_reset_magic = CLOCKS_RESET_MAGIC;
+            __dmb();
+        }
+        nes_safe_reset();
+    }
     if (kbd_gg_mode) {
         // Letter keys overlap normal controller bindings (A, S, Z, X, O, P).
         // Do not let typing a Game Genie code move or close the editor.
@@ -427,12 +565,15 @@ void __not_in_flash_func(process_kbd_report)(hid_keyboard_report_t const* report
     }
     keyboard_bits.start = isInReport(report, HID_KEY_ENTER) || isInReport(report, HID_KEY_KEYPAD_ENTER);
     keyboard_bits.select = isInReport(report, HID_KEY_BACKSPACE) || isInReport(report, HID_KEY_ESCAPE) || isInReport(report, HID_KEY_KEYPAD_ADD);
+    // P is "Play recording" in the browser of Common
+    const bool key_o = isInReport(report, HID_KEY_O);
+    const bool key_p = !browser_active && isInReport(report, HID_KEY_P);
     if (settings.swap_ab) {
-        keyboard_bits.b = isInReport(report, HID_KEY_Z) || isInReport(report, HID_KEY_O) || isInReport(report, HID_KEY_KEYPAD_0);
-        keyboard_bits.a = isInReport(report, HID_KEY_X) || isInReport(report, HID_KEY_P) || isInReport(report, HID_KEY_KEYPAD_DECIMAL);
+        keyboard_bits.b = isInReport(report, HID_KEY_Z) || key_o || isInReport(report, HID_KEY_KEYPAD_0);
+        keyboard_bits.a = isInReport(report, HID_KEY_X) || key_p || isInReport(report, HID_KEY_KEYPAD_DECIMAL);
     } else {
-        keyboard_bits.a = isInReport(report, HID_KEY_Z) || isInReport(report, HID_KEY_O) || isInReport(report, HID_KEY_KEYPAD_0);
-        keyboard_bits.b = isInReport(report, HID_KEY_X) || isInReport(report, HID_KEY_P) || isInReport(report, HID_KEY_KEYPAD_DECIMAL);
+        keyboard_bits.a = isInReport(report, HID_KEY_Z) || key_o || isInReport(report, HID_KEY_KEYPAD_0);
+        keyboard_bits.b = isInReport(report, HID_KEY_X) || key_p || isInReport(report, HID_KEY_KEYPAD_DECIMAL);
     }
 
     bool b7 = isInReport(report, HID_KEY_KEYPAD_7);
@@ -445,37 +586,28 @@ void __not_in_flash_func(process_kbd_report)(hid_keyboard_report_t const* report
     keyboard_bits.left = b7 || b1 || isInReport(report, HID_KEY_ARROW_LEFT) || isInReport(report, HID_KEY_A) || isInReport(report, HID_KEY_KEYPAD_4);
     keyboard_bits.right = b9 || b3 || isInReport(report, HID_KEY_ARROW_RIGHT)  || isInReport(report, HID_KEY_D) || isInReport(report, HID_KEY_KEYPAD_6);
 
-    // file browser navigation
-    kbd_page_up = isInReport(report, HID_KEY_PAGE_UP);
-    kbd_page_down = isInReport(report, HID_KEY_PAGE_DOWN);
-    kbd_home = isInReport(report, HID_KEY_HOME);
-    kbd_end = isInReport(report, HID_KEY_END);
-
-    altPressed = isInReport(report, HID_KEY_ALT_LEFT) || isInReport(report, HID_KEY_ALT_RIGHT);
-    ctrlPressed = isInReport(report, HID_KEY_CONTROL_LEFT) || isInReport(report, HID_KEY_CONTROL_RIGHT);
-    
-    if (altPressed && ctrlPressed && isInReport(report, HID_KEY_DELETE)) {
-        nes_safe_reset();
+    if (browser_active) { // the browser of Common has its own keys
+        fxPressedV = 0;
+        return;
     }
-    // Ctrl/Alt + F1..F8: one event per F-key press (not repeated while held).
-    // Bit 7 marks load (Alt); the event is consumed by InfoNES_PadState().
     if (ctrlPressed || altPressed) {
+        // Ctrl/Alt + F1..F8: one event per F-key press (not repeated while held).
+        // Bit 7 marks load (Alt); the event is consumed by InfoNES_PadState().
         for (uint8_t n = 1; n <= 8; ++n) {
             const uint8_t key = HID_KEY_F1 + n - 1;
-            if (isInReport(report, key) && (!prev_report || !isInReport(prev_report, key))) {
+            if (key_pressed(report, prev_report, key)) {
                 fxPressedV = (uint8_t)(altPressed ? (FX_LOAD | n) : n);
                 break;
             }
         }
+    } else {
+        if (key_pressed(report, prev_report, HID_KEY_F6)) palette_random_requested = true;
+        if (key_pressed(report, prev_report, HID_KEY_F7)) palette_random_persist_requested = true;
+        if (key_pressed(report, prev_report, HID_KEY_F8)) palette_save_requested = true;
+        if (key_pressed(report, prev_report, HID_KEY_F9)) palette_default_requested = true;
     }
+    if (key_pressed(report, prev_report, HID_KEY_F10)) filebrowser_toggle_requested = true;
 }
-
-Ps2Kbd_Mrmltr ps2kbd(
-    pio1,
-    PS2KBD_GPIO_FIRST,
-    process_kbd_report
-);
-#endif
 
 inline bool checkNESMagic(const uint8_t* data) {
     bool ok = false;
@@ -533,16 +665,352 @@ static void quick_save_load(input_bits_t& pad, quick_mask_t& mask) {
     if (mask.down) pad.down = false;
 }
 
-void InfoNES_PadState(DWORD* pdwPad1, DWORD* pdwPad2, DWORD* pdwSystem) {
-    static constexpr int LEFT = 1 << 6;
-    static constexpr int RIGHT = 1 << 7;
-    static constexpr int UP = 1 << 4;
-    static constexpr int DOWN = 1 << 5;
-    static constexpr int SELECT = 1 << 2;
-    static constexpr int START = 1 << 3;
-    static constexpr int A = 1 << 0;
-    static constexpr int B = 1 << 1;
+/* ------------------------------------------------------------------------
+ * Input recording (murmHandheld standard, as Game Boy / Gamate): a movie of
+ * the two NES pads from the cartridge's reset; a save state keeps the movie
+ * position, loading it cuts the movie there ("cancelled future").
+ * ---------------------------------------------------------------------- */
+static constexpr uint32_t REPLAY_MAGIC = 0x31524D4Eu;       /* NMR1 */
+static constexpr uint32_t REPLAY_STATE_MAGIC = 0x31534D4Eu; /* NMS1 */
 
+typedef struct __attribute__((packed)) replay_header_s {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t header_size;
+    uint32_t rom_size;
+    uint64_t session_id;
+    uint32_t total_frames;
+    char rom_name[80];
+} replay_header_t;
+
+typedef struct __attribute__((packed)) replay_event_s {
+    uint32_t frame;
+    uint8_t pad1;
+    uint8_t pad2;
+} replay_event_t;
+
+typedef struct __attribute__((packed)) replay_state_s {
+    uint32_t magic;
+    uint64_t session_id;
+    uint32_t frame;
+    uint32_t file_offset;
+    uint8_t pad1;
+    uint8_t pad2;
+    uint8_t reserved[2];
+} replay_state_t;
+
+enum replay_mode_t : uint8_t { REPLAY_OFF = 0, REPLAY_RECORD, REPLAY_PLAYBACK };
+enum replay_start_mode_t : uint8_t { REPLAY_START_NONE = 0, REPLAY_START_RECORD, REPLAY_START_PLAYBACK };
+static replay_start_mode_t replay_start_mode = REPLAY_START_NONE;
+static replay_mode_t replay_mode = REPLAY_OFF;
+static FIL replay_file;
+static bool replay_file_open = false;
+static uint64_t replay_session_id = 0;
+static uint32_t replay_frame = 0;
+static uint32_t replay_total_frames = 0;
+static uint8_t replay_pad1 = 0, replay_pad2 = 0;
+static uint8_t replay_last_pad1 = 0xff, replay_last_pad2 = 0xff;
+static bool replay_ignore_launch_enter = false;
+static replay_event_t replay_next_event = {};
+static bool replay_have_next_event = false;
+
+/* The iNES image size by its header: the same cartridge in flash or PSRAM */
+static uint32_t nes_rom_size() {
+    return 16u + ((NesHeader.byInfo1 & 4) ? 512u : 0u) +
+           (uint32_t)NesHeader.byRomSize * 0x4000u + (uint32_t)NesHeader.byVRomSize * 0x2000u;
+}
+
+static void replay_path(char *pathname, size_t size) {
+    snprintf(pathname, size, CONFIG_DIR "/replay/%s.nmr", rom_name);
+}
+
+static void config_mkdirs() {
+    f_mkdir("/.config");
+    f_mkdir(CONFIG_DIR);
+}
+
+static void replay_stop() {
+    if (replay_file_open) {
+        if (replay_mode == REPLAY_RECORD) {
+            const FSIZE_t end = f_tell(&replay_file);
+            UINT bytes_written = 0;
+            f_lseek(&replay_file, offsetof(replay_header_t, total_frames));
+            f_write(&replay_file, &replay_frame, sizeof(replay_frame), &bytes_written);
+            f_lseek(&replay_file, end);
+            f_sync(&replay_file);
+        }
+        f_close(&replay_file);
+    }
+    replay_file_open = false;
+    replay_mode = REPLAY_OFF;
+    replay_have_next_event = false;
+}
+
+static bool replay_read_next() {
+    UINT bytes_read = 0;
+    replay_have_next_event = false;
+    if (!replay_file_open || replay_mode != REPLAY_PLAYBACK)
+        return false;
+    if (FR_OK == f_read(&replay_file, &replay_next_event, sizeof(replay_next_event), &bytes_read) &&
+        bytes_read == sizeof(replay_next_event)) {
+        replay_have_next_event = true;
+        return true;
+    }
+    return false;
+}
+
+static bool replay_start_recording() {
+    replay_stop();
+    if (FR_OK != sd_mount() || !rom_name[0])
+        return false;
+    config_mkdirs();
+    f_mkdir(CONFIG_DIR "/replay");
+    char pathname[256];
+    replay_path(pathname, sizeof(pathname));
+    if (FR_OK != f_open(&replay_file, pathname, FA_CREATE_ALWAYS | FA_WRITE))
+        return false;
+
+    replay_header_t header = {};
+    header.magic = REPLAY_MAGIC;
+    header.version = 1;
+    header.header_size = sizeof(header);
+    header.rom_size = nes_rom_size();
+    header.session_id = time_us_64();
+    snprintf(header.rom_name, sizeof(header.rom_name), "%s", rom_name);
+    UINT bytes_written = 0;
+    if (FR_OK != f_write(&replay_file, &header, sizeof(header), &bytes_written) || bytes_written != sizeof(header)) {
+        f_close(&replay_file);
+        return false;
+    }
+    f_sync(&replay_file);
+    replay_file_open = true;
+    replay_mode = REPLAY_RECORD;
+    replay_session_id = header.session_id;
+    replay_frame = 0;
+    replay_total_frames = 0;
+    replay_pad1 = replay_pad2 = 0;
+    replay_last_pad1 = replay_last_pad2 = 0xff;
+    replay_ignore_launch_enter = keyboard_bits.start;
+    return true;
+}
+
+static bool replay_start_playback() {
+    replay_stop();
+    if (FR_OK != sd_mount() || !rom_name[0])
+        return false;
+    char pathname[256];
+    replay_path(pathname, sizeof(pathname));
+    if (FR_OK != f_open(&replay_file, pathname, FA_READ))
+        return false;
+
+    replay_header_t header = {};
+    UINT bytes_read = 0;
+    if (FR_OK != f_read(&replay_file, &header, sizeof(header), &bytes_read) ||
+        bytes_read != sizeof(header) || header.magic != REPLAY_MAGIC || header.version != 1 ||
+        header.header_size != sizeof(header) || header.rom_size != nes_rom_size() ||
+        strncmp(header.rom_name, rom_name, sizeof(header.rom_name)) != 0) {
+        f_close(&replay_file);
+        return false;
+    }
+    replay_file_open = true;
+    replay_mode = REPLAY_PLAYBACK;
+    replay_session_id = header.session_id;
+    replay_frame = 0;
+    replay_total_frames = header.total_frames;
+    replay_pad1 = replay_pad2 = 0;
+    replay_ignore_launch_enter = false;
+    replay_read_next();
+    return true;
+}
+
+static void replay_checkpoint() {
+    if (replay_mode != REPLAY_RECORD || !replay_file_open)
+        return;
+    const FSIZE_t end = f_tell(&replay_file);
+    UINT bytes_written = 0;
+    if (FR_OK != f_lseek(&replay_file, offsetof(replay_header_t, total_frames)) ||
+        FR_OK != f_write(&replay_file, &replay_frame, sizeof(replay_frame), &bytes_written) ||
+        bytes_written != sizeof(replay_frame) ||
+        FR_OK != f_lseek(&replay_file, end) ||
+        FR_OK != f_sync(&replay_file)) {
+        replay_stop();
+    }
+}
+
+/* One frame of the pads: recorded, or replaced by the movie */
+static void replay_frame_pads(uint8_t &pad1, uint8_t &pad2) {
+    if (replay_mode == REPLAY_RECORD) {
+        if (replay_ignore_launch_enter) {
+            // Enter that started the cartridge from the browser is not the
+            // first START of the movie: hidden until released.
+            if (keyboard_bits.start) {
+                pad1 &= (uint8_t)~(1u << 3);
+                pad2 &= (uint8_t)~(1u << 3);
+            } else {
+                replay_ignore_launch_enter = false;
+            }
+        }
+        replay_pad1 = pad1;
+        replay_pad2 = pad2;
+        if (pad1 != replay_last_pad1 || pad2 != replay_last_pad2) {
+            const replay_event_t event = { replay_frame, pad1, pad2 };
+            UINT bytes_written = 0;
+            if (FR_OK != f_write(&replay_file, &event, sizeof(event), &bytes_written) ||
+                bytes_written != sizeof(event)) {
+                replay_stop();
+                return;
+            }
+            replay_last_pad1 = pad1;
+            replay_last_pad2 = pad2;
+        }
+        ++replay_frame;
+        if ((replay_frame % 60u) == 0)
+            replay_checkpoint();
+    } else if (replay_mode == REPLAY_PLAYBACK) {
+        while (replay_have_next_event && replay_next_event.frame == replay_frame) {
+            replay_pad1 = replay_next_event.pad1;
+            replay_pad2 = replay_next_event.pad2;
+            replay_read_next();
+        }
+        pad1 = replay_pad1;
+        pad2 = replay_pad2;
+        if (replay_have_next_event && replay_next_event.frame < replay_frame) {
+            replay_stop();
+            return;
+        }
+        ++replay_frame;
+        if (replay_total_frames != 0 && replay_frame >= replay_total_frames)
+            replay_stop();
+    }
+}
+
+static replay_state_t replay_make_state() {
+    replay_state_t state = {};
+    if (replay_mode == REPLAY_RECORD && replay_file_open) {
+        state.magic = REPLAY_STATE_MAGIC;
+        state.session_id = replay_session_id;
+        state.frame = replay_frame;
+        state.file_offset = (uint32_t)f_tell(&replay_file);
+        state.pad1 = replay_pad1;
+        state.pad2 = replay_pad2;
+    }
+    return state;
+}
+
+static void replay_restore_state(const replay_state_t &state) {
+    if (replay_mode != REPLAY_RECORD || !replay_file_open)
+        return;
+    if (state.magic != REPLAY_STATE_MAGIC || state.session_id != replay_session_id ||
+        state.file_offset < sizeof(replay_header_t)) {
+        replay_stop();
+        return;
+    }
+    if (FR_OK != f_lseek(&replay_file, state.file_offset) || FR_OK != f_truncate(&replay_file)) {
+        replay_stop();
+        return;
+    }
+    f_sync(&replay_file);
+    replay_frame = state.frame;
+    replay_pad1 = state.pad1;
+    replay_pad2 = state.pad2;
+    replay_last_pad1 = replay_last_pad2 = 0xff;
+    replay_ignore_launch_enter = false;
+}
+
+/* ------------------------------------------------------------------------
+ * Demo: the cartridges of a directory one after another, each for the
+ * "Demo time"; the name and the time left on screen (OSD).
+ * ---------------------------------------------------------------------- */
+static bool demo_active = false;
+static char demo_dir[256];   // main: \NES
+static char demo_current_name[80] = "";
+static uint64_t demo_game_started_at = 0;
+static uint64_t demo_title_until = 0;
+static const uint16_t demo_seconds[] = { 15, 30, 45, 60, 120, 180, 300, 600 };
+
+/* One text line over the bottom of the game picture (Demo, REC), drawn into
+   the NES lines as they are finished: no change of the video drivers. */
+#define OSD_Y 216
+static char osd_text[44];
+static volatile uint8_t osd_len = 0;
+
+static void osd_set(const char *text) {
+    if (!text || !text[0]) {
+        osd_len = 0;
+        return;
+    }
+    size_t len = strlen(text);
+    if (len > sizeof(osd_text) - 1) len = sizeof(osd_text) - 1;
+    osd_len = 0;
+    memcpy(osd_text, text, len);
+    osd_text[len] = '\0';
+    __dmb();
+    osd_len = (uint8_t)len;
+}
+
+static void osd_update() {
+    char text[sizeof(osd_text)];
+    text[0] = '\0';
+    const uint64_t now = time_us_64();
+    if (demo_active && demo_game_started_at) {
+        const uint8_t idx = settings.demo_duration < count_of(demo_seconds) ? settings.demo_duration : 0;
+        const uint64_t duration_us = (uint64_t)demo_seconds[idx] * 1000000ull;
+        const uint64_t elapsed = now - demo_game_started_at;
+        const unsigned left = (unsigned)((elapsed < duration_us ? duration_us - elapsed : 0) + 999999ull) / 1000000u;
+        char title[32] = "";
+        if (settings.demo_name && now < demo_title_until) {
+            const char *dot = strrchr(demo_current_name, '.');
+            size_t len = dot ? (size_t)(dot - demo_current_name) : strlen(demo_current_name);
+            if (len > sizeof(title) - 1) len = sizeof(title) - 1;
+            for (size_t i = 0; i < len; ++i)
+                title[i] = demo_current_name[i] == '_' ? ' ' : demo_current_name[i];
+            title[len] = '\0';
+        }
+        if (title[0] && settings.demo_timer) snprintf(text, sizeof(text), "%s  %us", title, left);
+        else if (title[0]) snprintf(text, sizeof(text), "%s", title);
+        else if (settings.demo_timer) snprintf(text, sizeof(text), "%us", left);
+    } else if (replay_mode == REPLAY_RECORD) {
+        const uint32_t s = replay_frame / 60u;
+        snprintf(text, sizeof(text), "REC %02lu:%02lu:%02lu", (unsigned long)(s / 3600u),
+                 (unsigned long)((s / 60u) % 60u), (unsigned long)(s % 60u));
+    }
+    if (strcmp(text, osd_len ? osd_text : "") != 0) osd_set(text);
+}
+
+static void __not_in_flash_func(osd_draw_line)(const int line) {
+    const unsigned len = osd_len;
+    if (!len || line < OSD_Y || line >= OSD_Y + 8) return;
+    const int row = line - OSD_Y;
+    const int width = (int)len * 6;
+    const int x0 = (NES_DISP_WIDTH - width) / 2;
+    uint8_t *dst = SCREEN[line];
+    for (int x = x0 - 2; x < x0 + width + 2; ++x)
+        if (x >= 0 && x < NES_DISP_WIDTH) dst[x] = 0x0F; // black
+    for (unsigned c = 0; c < len; ++c) {
+        uint8_t bits = font_6x8[(uint8_t)osd_text[c] * 8 + row];
+        uint8_t *p = dst + x0 + (int)c * 6;
+        for (int gx = 0; gx < 6; ++gx, bits >>= 1)
+            if (bits & 1) p[gx] = 0x30; // white
+    }
+}
+
+static uint8_t player_bits(const input_bits_t &s) {
+    return (uint8_t)((s.a ? 1u << 0 : 0) | (s.b ? 1u << 1 : 0) | (s.select ? 1u << 2 : 0) |
+                     (s.start ? 1u << 3 : 0) | (s.up ? 1u << 4 : 0) | (s.down ? 1u << 5 : 0) |
+                     (s.left ? 1u << 6 : 0) | (s.right ? 1u << 7 : 0));
+}
+
+static input_bits_t player_input(const INPUT source, const input_bits_t &pad1, const input_bits_t &pad2) {
+    switch (source) {
+        case KEYBOARD: return keyboard_bits;
+        case GAMEPAD1: return pad1;
+        case GAMEPAD2: return pad2;
+        case COMBINED: return keyboard_bits | pad1;
+    }
+    return {};
+}
+
+void InfoNES_PadState(DWORD* pdwPad1, DWORD* pdwPad2, DWORD* pdwSystem) {
     const uint8_t fx = fxPressedV;
     if (fx) {
         fxPressedV = 0;
@@ -564,72 +1032,25 @@ void InfoNES_PadState(DWORD* pdwPad1, DWORD* pdwPad2, DWORD* pdwSystem) {
     quick_save_load(pad1, quick_mask1);
     quick_save_load(pad2, quick_mask2);
 
-    input_bits_t player1_state = {};
-    input_bits_t player2_state = {};
-    switch (settings.player_1_input) {
-        case KEYBOARD:
-            player1_state = keyboard_bits;
-            break;
-        case GAMEPAD1:
-            player1_state = pad1;
-            break;
-        case GAMEPAD2:
-            player1_state = pad2;
-            break;
-        case COMBINED:
-            player1_state = keyboard_bits | pad1;
-            break;
-    }
-    switch (settings.player_2_input) {
-        case KEYBOARD:
-            player2_state = keyboard_bits;
-            break;
-        case GAMEPAD1:
-            player2_state = pad1;
-            break;
-        case GAMEPAD2:
-            player2_state = pad2;
-            break;
-        case COMBINED:
-            player2_state = keyboard_bits | pad1;
-            break;
-    }
-    int gamepad_state = (player1_state.left ? LEFT : 0) |
-                        (player1_state.right ? RIGHT : 0) |
-                        (player1_state.up ? UP : 0) |
-                        (player1_state.down ? DOWN : 0) |
-                        (player1_state.start ? START : 0) |
-                        (player1_state.select ? SELECT : 0) |
-                        (player1_state.a ? A : 0) |
-                        (player1_state.b ? B : 0) |
-                        0;
+    uint8_t p1 = player_bits(player_input(settings.player_1_input, pad1, pad2));
+    uint8_t p2 = player_bits(player_input(settings.player_2_input, pad1, pad2));
+    replay_frame_pads(p1, p2); // recorded, or replaced by the movie
+
     ++rapidFireCounter;
-    bool reset = false;
-    auto&dst = *pdwPad1;
-    int rv = gamepad_state;
+    int rv = p1;
     if (rapidFireCounter & 2) {
         // 15 fire/sec
         rv &= ~rapidFireMask;
     }
-    dst = rv;
-    gamepad_state = (player2_state.left ? LEFT : 0) |
-                    (player2_state.right ? RIGHT : 0) |
-                    (player2_state.up ? UP : 0) |
-                    (player2_state.down ? DOWN : 0) |
-                    (player2_state.start ? START : 0) |
-                    (player2_state.select ? SELECT : 0) |
-                    (player2_state.a ? A : 0) |
-                    (player2_state.b ? B : 0) |
-                    0;
+    *pdwPad1 = rv;
     ++rapidFireCounter2;
-    auto&dst2 = *pdwPad2;
-    rv = gamepad_state;
+    rv = p2;
     if (rapidFireCounter2 & 2) {
         // 15 fire/sec
         rv &= ~rapidFireMask2;
     }
-    dst2 = rv;
-    *pdwSystem = reset ? PAD_SYS_QUIT : 0;
+    *pdwPad2 = rv;
+    *pdwSystem = 0;
 }
 
 void InfoNES_MessageBox(const char* pszMsg, ...) {
@@ -744,10 +1165,11 @@ void __not_in_flash_func(InfoNES_PreDrawLine)(int line) {
 
 void __not_in_flash_func(InfoNES_PostDrawLine)(int line) {
     for (int x = 0; x < NES_DISP_WIDTH; x++) SCREEN[line][x] = (uint8_t)linebuffer[x];
-    // if (settings.show_fps && line < 16) draw_fps(fps_text, line, 255);
+    osd_draw_line(line); // Demo / REC
 }
 
-/* Renderer loop on Pico's second core */
+/* Renderer loop on Pico's second core: the display, and Common's keyboard,
+   gamepads and USB host */
 void __scratch_x("render") render_core() {
     multicore_lockout_victim_init();
     graphics_init();
@@ -782,21 +1204,17 @@ void __scratch_x("render") render_core() {
         }
 #endif
         if (tick >= last_input_tick + frame_tick * 1) {
-            ps2kbd.tick();
             nespad_tick();
             last_input_tick = tick;
         }
         tick = time_us_64();
 
-
-        tuh_task();
-        //hid_app_task();
+        ch_services_keyboard_poll();
         tight_loop_contents();
     }
 
     __unreachable();
 }
-
 
 /* Flash is an external chip, its size does not depend on RP2040/RP2350 or
  * the board header.  Read it from JEDEC ID (0x9F) like murmulator_os2:
@@ -825,9 +1243,11 @@ static void __no_inline_not_in_flash_func(detect_flash_size)(void) {
 /* The flash slot begins at 1 MiB and reserves one sector for the ROM path.
  * Keep a flash fallback for boards without a populated/working QSPI PSRAM. */
 static size_t flash_rom_capacity(void) {
-    if (flash_bytes <= FLASH_TARGET_OFFSET + FLASH_SECTOR_SIZE)
+    // the top 256 KiB of the flash belong to the launcher's Resident
+    const size_t top = flash_bytes - 256u * 1024u;
+    if (top <= FLASH_TARGET_OFFSET + FLASH_SECTOR_SIZE)
         return 0;
-    return flash_bytes - FLASH_TARGET_OFFSET - FLASH_SECTOR_SIZE;
+    return top - FLASH_TARGET_OFFSET - FLASH_SECTOR_SIZE;
 }
 
 /* RP2350 boot ROM flash operations restore the QMI M0 boot-time timing.
@@ -846,12 +1266,46 @@ static void __no_inline_not_in_flash_func(nes_flash_write_sector)(uint32_t offse
     qmi_hw->m[0].rfmt = rfmt;
     qmi_hw->m[0].rcmd = rcmd;
     __asm volatile ("dsb; isb" ::: "memory");
+#else
+    clocks_flash_restore(); // the SSI divider of the Clocks menu
 #endif
 }
 
+bool is_start_locked() {
+    FIL fd;
+    char pathname[256];
+    sprintf(pathname, "%s\\pico-nes.lock", HOME_DIR);
+    bool res = FR_OK == f_open(&fd, pathname, FA_READ);
+    f_close(&fd);
+    return res;
+}
+
+void unlock_start() {
+    char pathname[256];
+    sprintf(pathname, "%s\\pico-nes.lock", HOME_DIR);
+    f_unlink(pathname);
+}
+
+void lock_start() {
+    FIL fd;
+    char pathname[256];
+    sprintf(pathname, "%s\\pico-nes.lock", HOME_DIR);
+    FRESULT fr = f_open(&fd, pathname, FA_CREATE_NEW | FA_WRITE);
+    if (fr == FR_OK) {
+        UINT bw;
+        f_write(&fd, &settings, sizeof(settings), &bw);
+        f_close(&fd);
+    }
+}
+
+static void rom_loaded(const char *pathname);
+
+/* FatFs objects of the loader are static: core0 runs it from Demo and the
+   menu too, and a deep stack frame here ran past the 4 KB core0 stack in
+   the Gamate emulator. */
 bool filebrowser_loadfile(const char pathname[256]) {
-    FIL file;
-    FILINFO fileinfo;
+    static FIL file;
+    static FILINFO fileinfo;
     const int window_w = (int)TEXTMODE_COLS < 43 ? (int)TEXTMODE_COLS : 43;
     const int window_y = (TEXTMODE_ROWS - 5) / 2;
     const int window_x = ((int)TEXTMODE_COLS - window_w) / 2;
@@ -928,6 +1382,10 @@ bool filebrowser_loadfile(const char pathname[256]) {
         memcpy(psram_rom_filename, pathname, strlen(pathname) + 1);
         rom_filename = psram_rom_filename;
         rom = (const uint8_t *)NES_PSRAM_BASE;
+        rom_loaded(pathname);
+        /* PSRAM contents are lost on power-off; do not auto-resume the
+         * older Flash ROM after reset. */
+        lock_start();
         return true; // no reset: external PSRAM is not nonvolatile
     }
 
@@ -937,6 +1395,8 @@ bool filebrowser_loadfile(const char pathname[256]) {
     uint32_t target = FLASH_TARGET_OFFSET + FLASH_SECTOR_SIZE;
     bool failed = false;
     multicore_lockout_start_blocking();
+    rom = nullptr; // the flash cartridge is being replaced
+    rom_image_damaged = true;
     while (total_read < load_size) {
         memset(buffer, 0xff, sizeof(buffer));
         const UINT chunk = (UINT)((load_size - total_read) > sizeof(buffer) ?
@@ -958,11 +1418,9 @@ bool filebrowser_loadfile(const char pathname[256]) {
             }
         }
         target += FLASH_SECTOR_SIZE;
-        gpio_put(PICO_DEFAULT_LED_PIN, (target >> 13) & 1);
     }
     multicore_lockout_end_blocking();
     f_close(&file);
-    gpio_put(PICO_DEFAULT_LED_PIN, true);
     if (failed || total_read != load_size) {
         draw_text("Flash ROM load failed", window_x + 1, window_y + 2, 12, 1);
         sleep_ms(1200);
@@ -998,386 +1456,297 @@ bool filebrowser_loadfile(const char pathname[256]) {
      * exactly as the PSRAM path does, without rebooting the RP2350. */
     rom_filename = (const char *)(XIP_BASE + FLASH_TARGET_OFFSET);
     rom = (const uint8_t *)(XIP_BASE + FLASH_TARGET_OFFSET + FLASH_SECTOR_SIZE);
+    rom_loaded(pathname);
+    unlock_start(); // the next power-on starts this cartridge
     return true;
 }
 
-typedef struct __attribute__((__packed__)) {
-    bool is_directory;
-    bool is_executable;
-    size_t size;
-    char filename[79];
-} file_item_t;
-
-constexpr int max_files = 600;
-#ifdef TEXTMODE_COLS_MAX // text columns change at run time (TV): keep the file list past the largest text buffer
-file_item_t* fileItems = (file_item_t *)(&SCREEN[0][0] + TEXTMODE_COLS_MAX * TEXTMODE_ROWS * 2);
-#else
-file_item_t* fileItems = (file_item_t *)(&SCREEN[0][0] + TEXTMODE_COLS * TEXTMODE_ROWS * 2);
-#endif
-
-int compareFileItems(const void* a, const void* b) {
-    const auto* itemA = (file_item_t *)a;
-    const auto* itemB = (file_item_t *)b;
-    // Directories come first
-    if (itemA->is_directory && !itemB->is_directory)
-        return -1;
-    if (!itemA->is_directory && itemB->is_directory)
-        return 1;
-    // Sort files alphabetically
-    return strcmp(itemA->filename, itemB->filename);
+static bool is_rom_filename(const char *name) {
+    const char *dot = name ? strrchr(name, '.') : nullptr;
+    return dot && !strcasecmp(dot, ".nes");
 }
 
-static inline bool isExecutable(const char pathname[256], const char* extensions) {
-    const char* extension = strrchr(pathname, '.');
-    if (extension == nullptr) {
+/* A cartridge is ready: its directory and name for Demo, R/P, the game
+   palette and the movies */
+static void rom_loaded(const char *pathname) {
+    snprintf(rom_dir, sizeof(rom_dir), "%s", pathname);
+    char *slash = strrchr(rom_dir, '\\');
+    if (!slash) slash = strrchr(rom_dir, '/');
+    if (slash) {
+        snprintf(rom_name, sizeof(rom_name), "%.79s", slash + 1);
+        *slash = '\0';
+    } else {
+        snprintf(rom_name, sizeof(rom_name), "%.79s", rom_dir);
+        rom_dir[0] = '\0';
+    }
+    game_loaded = true;
+    rom_image_damaged = false;
+    ++game_load_generation;
+}
+
+/* Demo: the next cartridge of demo_dir after `after_name` (by name) */
+static bool demo_load_next_rom(const char *after_name) {
+    if (FR_OK != sd_mount())
         return false;
-    }
-    extension++; // Move past the '.' character
 
-    const char* token = strtok((char *)extensions, "|"); // Tokenize the extensions string using '|'
-
-    while (token != nullptr) {
-        if (strcmp(extension, token) == 0) {
-            return true;
-        }
-        token = strtok(NULL, "|");
-    }
-
-    return false;
-}
-
-void save_config();
-
-/* Reopen the ROM browser in the directory and at the file last selected. */
-static char fb_dir[256] = "\\NES";
-static char fb_focus[80] = "";
-
-static void fb_remember(const char* dir, const char* name) {
-    strncpy(fb_dir, dir, sizeof fb_dir - 1);
-    fb_dir[sizeof fb_dir - 1] = '\0';
-    strncpy(fb_focus, name, sizeof fb_focus - 1);
-    fb_focus[sizeof fb_focus - 1] = '\0';
-}
-
-bool is_start_locked() {
-    FIL fd;
-    char pathname[256];
-    sprintf(pathname, "%s\\pico-nes.lock", HOME_DIR);
-    bool res = FR_OK == f_open(&fd, pathname, FA_READ);
-    f_close(&fd);
-    return res;
-}
-
-void unlock_start() {
-    char pathname[256];
-    sprintf(pathname, "%s\\pico-nes.lock", HOME_DIR);
-    f_unlink(pathname);
-}
-
-void lock_start() {
-    FIL fd;
-    char pathname[256];
-    sprintf(pathname, "%s\\pico-nes.lock", HOME_DIR);
-    FRESULT fr = f_open(&fd, pathname, FA_CREATE_NEW | FA_WRITE);
-    if (fr == FR_OK) {
-        UINT bw;
-        f_write(&fd, &settings, sizeof(settings), &bw);
-        f_close(&fd);
-    }
-}
-
-bool filebrowser(const char pathname[256], const char* executables) {
-    // An Enter/Start that selected ROM_BROWSER in the menu must be released
-    // before it can also launch the highlighted ROM in the file browser.
-    bool debounce = !gamepad1_bits.start && !keyboard_bits.start;
-    char basepath[256];
-    char focus[80];
-    char tmp[TEXTMODE_COLS + 1];
-    strcpy(basepath, !strcmp(pathname, HOME_DIR) ? fb_dir : pathname);
-    strcpy(focus, fb_focus);
-    constexpr int per_page = TEXTMODE_ROWS - 3;
-
-    DIR dir;
-    FILINFO fileInfo;
+    char after[80] = { 0 };
+    if (after_name && after_name[0])
+        snprintf(after, sizeof(after), "%s", after_name);
 
     while (true) {
-        memset(fileItems, 0, sizeof(file_item_t) * max_files);
-        int total_files = 0;
+        static DIR dir;       // static: a small core0 stack (see filebrowser_loadfile)
+        static FILINFO info;
+        if (FR_OK != f_opendir(&dir, demo_dir))
+            return false;
 
-        snprintf(tmp, TEXTMODE_COLS, "SD:\\%s", basepath);
-        draw_window(tmp, 0, 0, TEXTMODE_COLS, TEXTMODE_ROWS - 1);
-        draw_text(nes_psram_available() ? "QSPI PSRAM" : "FLASH",
-                  TEXTMODE_COLS - 11, 0, 10, 1);
-        memset(tmp, ' ', TEXTMODE_COLS);
-
-#ifndef TFT
-        draw_text(tmp, 0, 29, 0, 0);
-        auto off = 0;
-        draw_text("START", off, 29, 7, 0);
-        off += 5;
-        draw_text(" Run at cursor ", off, 29, 0, 3);
-        off += 16;
-        draw_text("SELECT", off, 29, 7, 0);
-        off += 6;
-        draw_text(" Run previous  ", off, 29, 0, 3);
-        off += 16;
-        draw_text("ARROWS", off, 29, 7, 0);
-        off += 6;
-        draw_text(" Navigation    ", off, 29, 0, 3);
-        off += 16;
-        draw_text("A/F10", off, 29, 7, 0);
-        off += 5;
-        draw_text(" USB DRV ", off, 29, 0, 3);
-#endif
-
-        if (FR_OK != f_opendir(&dir, basepath)) {
-            if (strcmp(basepath, pathname)) {
-                /* Remembered directory no longer exists (SD card replaced). */
-                strcpy(basepath, pathname);
-                focus[0] = '\0';
+        char best[80] = { 0 };
+        while (f_readdir(&dir, &info) == FR_OK && info.fname[0] != '\0') {
+            if (info.fattrib & AM_DIR)
                 continue;
-            }
-            draw_text("Failed to open directory", 1, 1, 4, 0);
-            while (true);
-        }
-
-        if (strlen(basepath) > 0) {
-            strcpy(fileItems[total_files].filename, "..\0");
-            fileItems[total_files].is_directory = true;
-            fileItems[total_files].size = 0;
-            total_files++;
-        }
-
-        while (f_readdir(&dir, &fileInfo) == FR_OK &&
-               fileInfo.fname[0] != '\0' &&
-               total_files < max_files
-        ) {
-            // Set the file item properties
-            fileItems[total_files].is_directory = fileInfo.fattrib & AM_DIR;
-            size_t sz = fileInfo.fsize >> 10;
-            fileItems[total_files].size = sz;
-            /* Allow Flash fallback for ROMs that are larger than the
-             * detected PSRAM but still fit the board's Flash slot. */
-            fileItems[total_files].is_executable =
-                (fileInfo.fsize <= flash_rom_capacity() ||
-                 (nes_psram_available() && fileInfo.fsize <= nes_psram_size())) &&
-                isExecutable(fileInfo.fname, executables);
-            strncpy(fileItems[total_files].filename, fileInfo.fname, 78);
-            total_files++;
+            if (!is_rom_filename(info.fname))
+                continue;
+            if (after[0] && strcmp(info.fname, after) <= 0)
+                continue;
+            if (!best[0] || strcmp(info.fname, best) < 0)
+                snprintf(best, sizeof(best), "%.79s", info.fname);
         }
         f_closedir(&dir);
 
-        qsort(fileItems, total_files, sizeof(file_item_t), compareFileItems);
+        if (!best[0])
+            return false;
 
-        if (total_files > max_files) {
-            draw_text(" Too many files!! ", TEXTMODE_COLS - 17, 0, 12, 3);
+        static char pathname[256];
+        if (snprintf(pathname, sizeof(pathname), "%s\\%s", demo_dir, best) >= (int)sizeof(pathname) ||
+            !filebrowser_loadfile(pathname)) {
+            snprintf(after, sizeof(after), "%s", best);
+            continue;
         }
+        snprintf(demo_current_name, sizeof(demo_current_name), "%s", best);
+        demo_game_started_at = time_us_64();
+        demo_title_until = demo_game_started_at + 10000000ull;
+        return true;
+    }
+}
 
-        int offset = 0;
-        int current_item = 0;
+/* ------------------------------------------------------------------------
+ * The file browser of pico-launcher Common: cartridges, R/P recording, the
+ * settings, the previous cartridge, Demo and (from a Resident) firmware.
+ * ---------------------------------------------------------------------- */
+void save_config();
+static ch_browser_location_t fb_location; // main: \NES
+enum fb_action_t : uint8_t { FB_NONE, FB_ROM, FB_SETTINGS, FB_DEMO, FB_PREVIOUS };
+static fb_action_t fb_action = FB_NONE;
 
-        /* Scroll the previously selected entry into view, centred when
-         * possible, and clamp the scroll offset to the actual list size. */
-        if (focus[0]) {
-            for (int i = 0; i < total_files; ++i) {
-                if (!strcmp(fileItems[i].filename, focus)) {
-                    const int max_offset = total_files > per_page ? total_files - per_page : 0;
-                    offset = i > per_page / 2 ? i - per_page / 2 : 0;
-                    if (offset > max_offset) offset = max_offset;
-                    current_item = i - offset;
-                    break;
-                }
-            }
-            focus[0] = '\0';
+static bool nes_browser_geometry(void *, ui_video_info_t *info) {
+    info->cols = TEXTMODE_COLS;
+    info->rows = TEXTMODE_ROWS;
+    return true;
+}
+
+static void nes_browser_draw(void *, const char *text, uint32_t length,
+                             uint32_t x, uint32_t y, uint8_t fg, uint8_t bg) {
+    // Common's clipped span is not necessarily NUL-terminated.
+    char line[161];
+    if (length >= sizeof line) length = sizeof line - 1;
+    memcpy(line, text, length);
+    line[length] = '\0';
+    draw_text(line, x, y, fg, bg);
+}
+
+static bool nes_browser_load(void *, const char *path) {
+    if (!path || !filebrowser_loadfile(path)) return false;
+    fb_action = FB_ROM;
+    return true;
+}
+
+static bool nes_browser_rom_selected(void *, const ch_browser_selection_t *sel) {
+    return sel->path && !sel->is_directory && is_rom_filename(sel->filename);
+}
+
+static bool nes_browser_record(void *, const ch_browser_selection_t *sel) {
+    if (!nes_browser_load(nullptr, sel->path)) return false;
+    replay_start_mode = REPLAY_START_RECORD;
+    return true;
+}
+
+static bool nes_browser_play(void *, const ch_browser_selection_t *sel) {
+    if (!nes_browser_load(nullptr, sel->path)) return false;
+    replay_start_mode = REPLAY_START_PLAYBACK;
+    return true;
+}
+
+static bool nes_browser_settings(void *, const ch_browser_selection_t *) {
+    fb_action = FB_SETTINGS;
+    return true;
+}
+
+static bool nes_browser_demo(void *, const ch_browser_selection_t *sel) {
+    snprintf(demo_dir, sizeof(demo_dir), "%s", sel->directory ? sel->directory : "\\NES");
+    fb_action = FB_DEMO;
+    return true;
+}
+
+/* SELECT / Backspace / Esc: back to the cartridge that is loaded */
+static bool nes_browser_previous(void *, const ch_browser_selection_t *) {
+    if (!game_loaded || rom_image_damaged) {
+        ui_message_box("Previous ROM", rom_image_damaged ? "Previous ROM incomplete"
+                                                         : "No previous ROM",
+                       "Select a cartridge", 38, 13, 1);
+        sleep_ms(1200);
+        return false;
+    }
+    fb_action = FB_PREVIOUS;
+    return true;
+}
+
+static bool nes_browser_disabled(void *, const ch_browser_selection_t *) {
+    return false;
+}
+
+static bool nes_browser_firmware(void *, const char *path) {
+    const uint32_t image_start = (uint32_t)(uintptr_t)&__flash_binary_start;
+    if (!ch_launcher_owner_valid(launcher_owner, image_start)) {
+#if CH_EMBEDDED_RESIDENT
+        char detail[36];
+        if (launcher_install_attempted) {
+            snprintf(detail, sizeof detail, "Activation status: %u", (unsigned)launcher_install_result);
+            ui_message_box("Firmware", "Resident activation failed", detail, 38, 13, 1);
+        } else {
+            snprintf(detail, sizeof detail, "ROM:%d T:%02x P:%d U:%08lx",
+                launcher_boot_info_valid, (unsigned)launcher_boot_info.boot_type,
+                (int)launcher_boot_info.partition, (unsigned long)launcher_boot_info.reboot_params[0]);
+            ui_message_box("Firmware", "Direct boot not confirmed", detail, 38, 13, 1);
         }
-
-        while (true) {
-            sleep_ms(100);
-
-            if (!debounce) {
-                debounce = !gamepad1_bits.start && !keyboard_bits.start;
-            }
-
-            // ESCAPE
-            if (gamepad1_bits.select || keyboard_bits.select) {
-                if (total_files > 0)
-                    fb_remember(basepath, fileItems[offset + current_item].filename);
-                return false;
-            }
-
-            /*
-            // F10
-            if (nespad_state & DPAD_A || input == 0x44) {
-                constexpr int window_x = (TEXTMODE_COLS - 40) / 2;
-                constexpr int window_y = (TEXTMODE_ROWS - 4) / 2;
-                draw_window("SD Cardreader mode ", window_x, window_y, 40, 4);
-                draw_text("Mounting SD Card. Use safe eject ", window_x + 1, window_y + 1, 13, 1);
-                draw_text("to conitinue...", window_x + 1, window_y + 2, 13, 1);
-
-                sleep_ms(500);
-
-                init_pico_usb_drive();
-
-                while (!tud_msc_ejected()) {
-                    pico_usb_drive_heartbeat();
-                }
-
-                int post_cicles = 1000;
-                while (--post_cicles) {
-                    sleep_ms(1);
-                    pico_usb_drive_heartbeat();
-                }
-            }
-            */
-
-            if (gamepad1_bits.down || keyboard_bits.down) {
-                if (offset + (current_item + 1) < total_files) {
-                    if (current_item + 1 < per_page) {
-                        current_item++;
-                    }
-                    else {
-                        offset++;
-                    }
-                }
-            }
-
-            if (gamepad1_bits.up || keyboard_bits.up) {
-                if (current_item > 0) {
-                    current_item--;
-                }
-                else if (offset > 0) {
-                    offset--;
-                }
-            }
-
-            if (gamepad1_bits.right || keyboard_bits.right) {
-                offset += per_page;
-                if (offset + (current_item + 1) > total_files) {
-                    offset = total_files - (current_item + 1);
-                }
-            }
-
-            if (gamepad1_bits.left || keyboard_bits.left) {
-                if (offset > per_page) {
-                    offset -= per_page;
-                }
-                else {
-                    offset = 0;
-                    current_item = 0;
-                }
-            }
-
-            if (total_files > 0 && (kbd_page_down || kbd_page_up || kbd_home || kbd_end)) {
-                const int last = total_files - 1;
-                const int per_page_half = per_page >> 1;
-                const int max_offset = total_files > per_page_half ? total_files - per_page_half : 0;
-                int pos = offset + current_item;
-                if (kbd_page_down) {
-                    pos += per_page_half;
-                    offset += per_page_half;
-                }
-                else if (kbd_page_up) {
-                    pos -= per_page_half;
-                    offset -= per_page_half;
-                }
-                else if (kbd_home) {
-                    pos = 0;
-                    offset = 0;
-                }
-                else {
-                    pos = last;
-                    offset = max_offset;
-                }
-                if (pos > last) pos = last;
-                if (pos < 0) pos = 0;
-                if (offset > max_offset) offset = max_offset;
-                if (offset < 0) offset = 0;
-                if (pos < offset) offset = pos;
-                if (pos >= offset + per_page_half) offset = pos - per_page_half + 1;
-                current_item = pos - offset;
-            }
-
-            if (debounce && (gamepad1_bits.start || keyboard_bits.start)) {
-                auto file_at_cursor = fileItems[offset + current_item];
-
-                if (file_at_cursor.is_directory) {
-                    if (strcmp(file_at_cursor.filename, "..") == 0) {
-                        const char* lastBackslash = strrchr(basepath, '\\');
-                        if (lastBackslash != nullptr) {
-                            /* On return to the parent, focus the directory
-                             * which was just exited. */
-                            strncpy(focus, lastBackslash + 1, sizeof focus - 1);
-                            focus[sizeof focus - 1] = '\0';
-                            const size_t length = lastBackslash - basepath;
-                            basepath[length] = '\0';
-                        }
-                    }
-                    else {
-                        /* Never use basepath as both sprintf source and destination. */
-                        char child[256];
-                        if (snprintf(child, sizeof child, "%s\\%s", basepath,
-                                     file_at_cursor.filename) >= (int)sizeof child)
-                            continue;
-                        strcpy(basepath, child);
-                        focus[0] = '\0';
-                    }
-                    debounce = false;
-                    break;
-                }
-
-                if (file_at_cursor.is_executable) {
-                    char fullpath[256];
-                    if (snprintf(fullpath, sizeof fullpath, "%s\\%s", basepath,
-                                 file_at_cursor.filename) >= (int)sizeof fullpath)
-                        continue;
-                    if (filebrowser_loadfile(fullpath)) {
-                        fb_remember(basepath, file_at_cursor.filename);
-                        save_config();
-                        unlock_start();
-                        if (rom == (const uint8_t *)NES_PSRAM_BASE) {
-                            /* PSRAM contents are lost on power-off; do not
-                             * auto-resume the older Flash ROM after reset. */
-                            lock_start();
-                        }
-#if PICO_RP2040
-                        // Flash survives reset. Restart DMA, PIO, alarm pools and both cores
-                        // after the flash lockout instead of resuming the old hardware state.
-                        nes_safe_reset();
+#else
+        ui_message_box("Firmware", "Resident launcher not confirmed",
+                       "Start NES from updated launcher", 38, 13, 1);
 #endif
-                        return true; // RP2350: restart only the NES emulation.
-                    }
-                }
-            }
+        sleep_ms(1500);
+        return false;
+    }
+    save_config();
+    uint32_t hash;
+    if (!ch_launcher_prepare_flash(launcher_owner, image_start, path, &hash)) {
+        ui_message_box("Firmware", "Cannot prepare UF2 request",
+                       "No flash changes made", 38, 13, 1);
+        sleep_ms(1500);
+        return false;
+    }
+    if (!ch_services_sd_unmount()) {
+        f_unlink(CH_HANDOFF_REQUEST_FILE);
+        ui_message_box("Firmware", "Cannot unmount SD",
+                       "No flash changes made", 38, 13, 1);
+        sleep_ms(1500);
+        return false;
+    }
+    ch_handoff_set(CH_HANDOFF_FLASH, hash);
+    nes_safe_reset();
+    return false; // reset never returns
+}
 
-            for (int i = 0; i < per_page; i++) {
-                const auto item = fileItems[offset + i];
-                uint8_t color = 11;
-                uint8_t bg_color = 1;
+static const char *const *nes_browser_help(void *, size_t *count) {
+    static const char *const lines[] = {
+        "NES browser",
+        "Enter/START  Open folder / run cartridge",
+        "Arrows/WASD  Move; Home/End  First/last",
+        "PgUp/PgDn    Move by half page",
+        "R/P          Record/play selected ROM",
+        "SELECT/Backspace/Esc  Previous ROM",
+        "Pad B / X    Demo of this folder",
+        "F10 or START+SELECT  Settings",
+        "Tab          More footer shortcuts",
+        "F3/F4        View/edit selected file",
+        "F8/Delete    Delete",
+        "UF2          Start NES from updated Resident",
+        "",
+        "Esc/F1/F10/Enter closes Help"
+    };
+    *count = sizeof(lines) / sizeof(lines[0]);
+    return lines;
+}
 
-                if (i == current_item) {
-                    color = 0;
-                    bg_color = 3;
-                    memset(tmp, 0xCD, TEXTMODE_COLS - 2);
-                    tmp[TEXTMODE_COLS - 2] = '\0';
-                    draw_text(tmp, 1, per_page + 1, 11, 1);
-                    snprintf(tmp, TEXTMODE_COLS - 2, " Size: %dKb, File %lu of %d ", item.size, offset + i + 1, total_files);
-                    draw_text(tmp, 2, per_page + 1, 14, 3);
-                }
+static bool browser_f10_menu = false;
 
-                const auto len = strlen(item.filename);
-                color = item.is_directory ? 15 : color;
-                color = item.is_executable ? 10 : color;
-                //color = strstr((char *)rom_filename, item.filename) != nullptr ? 13 : color;
-                memset(tmp, ' ', TEXTMODE_COLS - 2);
-                tmp[TEXTMODE_COLS - 2] = '\0';
-                memcpy(&tmp, item.filename, len < TEXTMODE_COLS - 2 ? len : TEXTMODE_COLS - 2);
-                draw_text(tmp, 1, i + 1, color, bg_color);
-            }
+/* The browser in text mode.  in_game: opened over a running game, closing
+   it goes back there.  Results: fb_action FB_ROM (a cartridge is loaded),
+   FB_DEMO, FB_SETTINGS (browser_f10_menu), FB_PREVIOUS or a closed browser
+   (the loaded cartridge). */
+static void filebrowser(const bool in_game) {
+    static const ch_browser_association_t files[] = {
+        {"nes", nes_browser_load, "Run "},
+    };
+    // The A/B swap of the emulator is kept: Demo is on the B button.
+    const ch_browser_hotkey_t keys[] = {
+        {0x13, 0, {"R", "Rec "}, nes_browser_rom_selected, nes_browser_record},
+        {0x19, 0, {"P", "Play "}, nes_browser_rom_selected, nes_browser_play},
+        {0x44, DPAD_START | DPAD_SELECT, {"F10", "Menu"}, nullptr, nes_browser_settings},
+        {0x0e, DPAD_SELECT, {"Sel", "Prev"}, nullptr, nes_browser_previous},
+        {0x01, 0, {}, nullptr, nes_browser_previous},
+        {0x4e, 0, {}, nullptr, nes_browser_previous},
+        {static_cast<uint16_t>(settings.swap_ab ? 0x2c : 0x2d),
+         static_cast<uint32_t>(settings.swap_ab ? DPAD_A : DPAD_B),
+         {settings.swap_ab ? "A/Z" : "B/X", "Demo "}, nullptr, nes_browser_demo},
+        {0, static_cast<uint32_t>(settings.swap_ab ? DPAD_B : DPAD_A), {}, nes_browser_disabled,
+         nes_browser_demo},
+    };
+    const ch_browser_callbacks_t callbacks{nullptr, nullptr, nullptr,
+                                           nes_browser_firmware, nes_browser_help};
+    const ch_browser_options_t options{files, sizeof(files) / sizeof(files[0]),
+                                       keys, sizeof(keys) / sizeof(keys[0]), &fb_location};
+    static const ui_video_backend_t video{nullptr, nes_browser_geometry, nes_browser_draw};
+
+    browser_f10_menu = false;
+    for (;;) {
+        fb_action = FB_NONE;
+        replay_start_mode = REPLAY_START_NONE;
+        graphics_set_mode(TEXTMODE_DEFAULT);
+        browser_active = true;
+        ui_input_flush();
+        ch_services::input = 0;
+        uint32_t storage = CH_UI_STORAGE_FLASH;
+        if (nes_psram_available() && nes_psram_size() != 0) storage |= CH_UI_STORAGE_PSRAM;
+        ui_browser_set_storage_services(storage);
+        const auto result = ui_video_bind(&video) ? ch_browser_run_ex(&callbacks, &options)
+                                                  : CH_BROWSER_ERROR;
+        ui_video_unbind();
+        ui_input_flush();
+        browser_active = false;
+        filebrowser_toggle_requested = false;
+        if (result == CH_BROWSER_ERROR) {
+            draw_text("Browser unavailable", 1, 1, 12, 0);
+            sleep_ms(1000);
+            fb_action = FB_SETTINGS; // the settings stay reachable
+        }
+        switch (fb_action) {
+            case FB_ROM:
+            case FB_DEMO:
+                return;
+            case FB_SETTINGS:
+                browser_f10_menu = true;
+                return;
+            default: // FB_PREVIOUS or closed
+                if (in_game || (game_loaded && !rom_image_damaged)) return;
+                break;
         }
     }
 }
 
+// ABI menu entry belongs to the app's initialized CRT. The Resident
+// transfers via the app reset vector; main opens the same browser.
+extern "C" void ch_application_menu_entry(void) {
+    filebrowser(false);
+}
+
 int menu(bool opened_by_hotkey = false);
+
+/* What InfoNES_Menu() does next, asked by the menu or a frame (LoadFrame
+   returns -2): FatFs, the browser and the cartridge loader run there, on
+   InfoNES_Main's shallow stack, not inside the H-Sync call chain. */
+enum pending_t : uint8_t { PENDING_NONE, PENDING_BROWSER, PENDING_RELAUNCH, PENDING_DEMO_NEXT };
+static pending_t pending = PENDING_NONE;
+static bool game_running = false;      // InfoNES runs the cartridge (it can be continued)
+static bool menu_from_browser = false; // the menu was opened by F10 in the browser
+static bool nes_video_failed = false;
 
 // NES palette index $0F is black. Rows 0-3 and 236-239 are never drawn by InfoNES and
 // SCREEN is shared with the text mode, so clear it before showing the game picture.
@@ -1400,71 +1769,351 @@ static BYTE detect_nes_region() {
     return region;
 }
 
+static void apply_game_palette_on_load();
+
 int InfoNES_Video() {
     game_genie.clear();
     cheats_available = false;
     cheat_load_result = GameGenie::LoadResult::Missing;
-    if (!parseROM(reinterpret_cast<const uint8_t *>(rom))) {
-        menu();
-        return 0; // TODO: 1?
+    game_running = false;
+    if (!rom || !parseROM(reinterpret_cast<const uint8_t *>(rom))) {
+        graphics_set_mode(TEXTMODE_DEFAULT);
+        ui_message_box("Cartridge", "Invalid or missing NES ROM", "Select a cartridge", 38, 13, 1);
+        sleep_ms(1500);
+        game_loaded = false;
+        nes_video_failed = true;
+        replay_start_mode = REPLAY_START_NONE;
+        return 1;
     }
     // Load before CPU reset so that even reset-vector reads see enabled codes.
-#ifndef BUILD_IN_GAMES
     cheat_load_result = game_genie.load(rom_filename);
-#endif
     InfoNES_SetRegion(detect_nes_region());
     if (InfoNES_Reset() < 0) {
         game_genie.clear();
-        menu();
-        return 1; // TODO: ?
+        graphics_set_mode(TEXTMODE_DEFAULT);
+        ui_message_box("Cartridge", "Unsupported mapper", "Select a cartridge", 38, 13, 1);
+        sleep_ms(1500);
+        nes_video_failed = true;
+        replay_start_mode = REPLAY_START_NONE;
+        return 1;
     }
     cheats_available = true;
+    apply_game_palette_on_load();
+    // R/P, Start/Play recording: the movie starts with the cartridge's reset
+    if (replay_start_mode == REPLAY_START_RECORD) replay_start_recording();
+    else if (replay_start_mode == REPLAY_START_PLAYBACK) replay_start_playback();
+    else replay_stop();
+    replay_start_mode = REPLAY_START_NONE;
+    osd_set(nullptr);
     set_game_graphics_mode();
+    game_running = true;
     return 0;
 }
 
+/* Between the cartridges (InfoNES_Main): the pending action, else the
+   browser.  0: start the cartridge that is loaded; 1: continue the game. */
 int InfoNES_Menu() {
-    graphics_set_mode(TEXTMODE_DEFAULT);
-    const bool loaded = filebrowser(HOME_DIR, (char *)"nes");
+    const bool in_game = game_running;
+    for (;;) {
+        const pending_t action = pending;
+        pending = PENDING_NONE;
+        if (action == PENDING_RELAUNCH && game_loaded && !rom_image_damaged) {
+            game_running = false;
+            return 0;
+        }
+        if (action == PENDING_DEMO_NEXT && demo_active) {
+            replay_stop();
+            if (demo_load_next_rom(demo_current_name)) {
+                game_running = false;
+                return 0;
+            }
+        }
+        // The browser is a manual, non-demo state; it remounts FatFs, so the
+        // movie is finished first.
+        demo_active = false;
+        replay_stop();
+        filebrowser(in_game);
+        if (fb_action == FB_ROM) {
+            game_running = false;
+            return 0;
+        }
+        if (fb_action == FB_DEMO) {
+            demo_active = true;
+            demo_current_name[0] = '\0';
+            if (demo_load_next_rom(nullptr)) {
+                game_running = false;
+                return 0;
+            }
+            demo_active = false;
+            ui_message_box("Demo", "No cartridges here", demo_dir, 38, 13, 1);
+            sleep_ms(1200);
+            continue;
+        }
+        if (browser_f10_menu) {
+            browser_f10_menu = false;
+            menu_from_browser = true;
+            const int result = menu();
+            menu_from_browser = false;
+            if (pending != PENDING_NONE) continue;
+            if (result == ROM_SELECT || !in_game) continue; // back to the browser
+            break;                                          // F10 / Return: the game
+        }
+        if (in_game) break; // SELECT / Esc: back to the game
+        if (game_loaded && !rom_image_damaged) {
+            game_running = false;
+            return 0; // the previous cartridge
+        }
+    }
+    updatePalette(settings.palette);
     set_game_graphics_mode();
-    return loaded ? 0 : 1;
+    return 1;
 }
 
 #ifdef TFT
 extern "C" uint8_t INVERSION;
 #endif
 
-void load_config() {
-    char pathname[256];
-    sprintf(pathname, "%s\\pico-nes.cfg", HOME_DIR);
-    FIL fd;
-    FRESULT fr = f_open(&fd, pathname, FA_READ);
-    if (fr != FR_OK) {
-        return;
-    }
-    UINT br;
-    f_read(&fd, &settings, sizeof(settings), &br);
-    f_close(&fd);
-    // Older (shorter) packed configs leave appended fields at their defaults.
+/* ------------------------------------------------------------------------
+ * The settings (\NES\pico-nes.cfg), the palette of the settings and the
+ * palettes linked to the games (/.config/nes/<game>.ini).
+ * ---------------------------------------------------------------------- */
+static struct {
+    uint8_t palette, base, sat;
+    uint16_t hue;
+} palette_cfg;
+static bool palette_from_game = false; // the palette in use came from the game's .ini
+static bool game_ini_linked = false;
+
+static void palette_cfg_capture() {
+    palette_cfg.palette = settings.nes_palette;
+    palette_cfg.base = settings.custom_base;
+    palette_cfg.hue = settings.custom_hue;
+    palette_cfg.sat = settings.custom_sat;
+}
+
+static void palette_cfg_restore() {
+    settings.nes_palette = palette_cfg.palette;
+    settings.custom_base = palette_cfg.base;
+    settings.custom_hue = palette_cfg.hue;
+    settings.custom_sat = palette_cfg.sat;
+    palette_from_game = false;
+}
+
+static void settings_sanitize() {
     if (settings.tv_system > 1) settings.tv_system = 0;
     if (settings.nes_timing > 3) settings.nes_timing = 0;
     if (settings.tv_shift_lines > 1) settings.tv_shift_lines = 0;
     if (settings.tv_shift_half_frame > 1) settings.tv_shift_half_frame = 1;
-    settings.version = 4;
-#ifdef TFT
-    INVERSION = settings.inversion;
-#endif
+    if (settings.nes_palette > NES_PALETTE_CUSTOM) settings.nes_palette = 0;
+    if (settings.custom_base >= NES_PALETTES) settings.custom_base = 0;
+    if (settings.custom_hue > 359) settings.custom_hue = 0;
+    if (settings.custom_sat < 50 || settings.custom_sat > 150) settings.custom_sat = 100;
+    if (settings.demo_duration >= count_of(demo_seconds)) settings.demo_duration = 0;
+    if (settings.demo_name > 1) settings.demo_name = 1;
+    if (settings.demo_timer > 1) settings.demo_timer = 1;
+    if (save_slot > 8) save_slot = 0;
 }
 
-void save_config() {
+void load_config() {
     char pathname[256];
     sprintf(pathname, "%s\\pico-nes.cfg", HOME_DIR);
     FIL fd;
+    if (f_open(&fd, pathname, FA_READ) == FR_OK) {
+        UINT br;
+        f_read(&fd, &settings, sizeof(settings), &br);
+        f_close(&fd);
+        // Older (shorter) packed configs leave appended fields at their defaults.
+    }
+    settings.version = 5;
+    settings_sanitize();
+#ifdef TFT
+    INVERSION = settings.inversion;
+#endif
+    palette_cfg_capture();
+    palette_from_game = false;
+}
+
+void save_config() {
+    settings_sanitize();
+    char pathname[256];
+    sprintf(pathname, "%s\\pico-nes.cfg", HOME_DIR);
+    FIL fd;
+    if (sd_mount() != FR_OK) return;
+    f_mkdir(HOME_DIR);
     FRESULT fr = f_open(&fd, pathname, FA_CREATE_ALWAYS | FA_WRITE);
     if (fr != FR_OK) return;
+    // a game's linked palette is not the palette of the settings
+    if (!palette_from_game) palette_cfg_capture();
+    SETTINGS out = settings;
+    out.nes_palette = palette_cfg.palette;
+    out.custom_base = palette_cfg.base;
+    out.custom_hue = palette_cfg.hue;
+    out.custom_sat = palette_cfg.sat;
     UINT bw;
-    f_write(&fd, &settings, sizeof(settings), &bw);
+    f_write(&fd, &out, sizeof(out), &bw);
     f_close(&fd);
+}
+
+static bool game_palette_ini_path(char* pathname, size_t size) {
+    if (!game_loaded || !rom_name[0]) return false;
+    char basename[80];
+    snprintf(basename, sizeof(basename), "%s", rom_name);
+    char* dot = strrchr(basename, '.');
+    if (dot && dot != basename) *dot = '\0';
+    return snprintf(pathname, size, CONFIG_DIR "/%s.ini", basename) > 0;
+}
+
+static bool game_palette_ini_exists() {
+    char pathname[256];
+    FILINFO info;
+    return game_palette_ini_path(pathname, sizeof(pathname)) &&
+           FR_OK == f_stat(pathname, &info);
+}
+
+static bool write_game_palette_ini() {
+    char pathname[256];
+    if (!game_palette_ini_path(pathname, sizeof(pathname))) return false;
+    config_mkdirs();
+    char data[128];
+    const int len = snprintf(data, sizeof(data),
+        "[palette]\r\npalette=%u\r\nbase=%u\r\nhue=%u\r\nsat=%u\r\n",
+        (unsigned)settings.nes_palette, (unsigned)settings.custom_base,
+        (unsigned)settings.custom_hue, (unsigned)settings.custom_sat);
+    if (len <= 0 || (size_t)len >= sizeof(data)) return false;
+    FIL file;
+    if (FR_OK != f_open(&file, pathname, FA_CREATE_ALWAYS | FA_WRITE)) return false;
+    UINT written = 0;
+    const FRESULT fr = f_write(&file, data, (UINT)len, &written);
+    const FRESULT close_fr = f_close(&file);
+    return fr == FR_OK && written == (UINT)len && close_fr == FR_OK;
+}
+
+static bool load_game_palette_ini() {
+    char pathname[256];
+    if (!game_palette_ini_path(pathname, sizeof(pathname))) return false;
+    FIL file;
+    if (FR_OK != f_open(&file, pathname, FA_READ)) return false;
+    char data[160] = { 0 };
+    UINT bytes_read = 0;
+    const FRESULT fr = f_read(&file, data, sizeof(data) - 1, &bytes_read);
+    f_close(&file);
+    if (fr != FR_OK || bytes_read == 0) return false;
+    unsigned palette, base, hue, sat;
+    if (4 != sscanf(data, "[palette]\r\npalette=%u\r\nbase=%u\r\nhue=%u\r\nsat=%u",
+                    &palette, &base, &hue, &sat)) return false;
+    if (palette > NES_PALETTE_CUSTOM || base >= NES_PALETTES || hue > 359 || sat < 50 || sat > 150)
+        return false;
+    settings.nes_palette = (uint8_t)palette;
+    settings.custom_base = (uint8_t)base;
+    settings.custom_hue = (uint16_t)hue;
+    settings.custom_sat = (uint8_t)sat;
+    return true;
+}
+
+static void apply_game_palette_on_load() {
+    // Every game starts from the palette of the settings, not from the
+    // previous game's linked one.  A linked .ini then sets the palette of
+    // this game only.
+    palette_cfg_restore();
+    palette_temp_active = false;
+    game_ini_linked = game_palette_ini_exists();
+    palette_from_game = load_game_palette_ini();
+    updatePalette(settings.palette);
+}
+
+static void link_game_palette() {
+    if (write_game_palette_ini()) {
+        game_ini_linked = true;
+        palette_from_game = true;
+    }
+}
+
+static bool game_ini_action() {
+    if (!game_loaded) return false;
+    char pathname[256];
+    if (!game_palette_ini_path(pathname, sizeof(pathname))) return false;
+    if (game_ini_linked) {
+        const FRESULT fr = f_unlink(pathname);
+        if (fr == FR_OK || fr == FR_NO_FILE) {
+            game_ini_linked = false;
+            if (palette_from_game) palette_cfg_restore(); // back to the palette of the settings
+        }
+    } else {
+        link_game_palette();
+    }
+    return false;
+}
+
+/* "Unlink all sticky game palettes": the game .ini files are moved to
+   /.config/nes/unlinked/ (kept on the card, can be moved back) */
+static unsigned unlink_all_game_palettes() {
+    static const char unlinked[] = CONFIG_DIR "/unlinked";
+    static DIR dir;
+    static FILINFO info;
+    static char from[300], to[320];
+    unsigned moved = 0;
+    if (sd_mount() != FR_OK) return 0;
+    config_mkdirs();
+    f_mkdir(unlinked);
+    if (f_opendir(&dir, CONFIG_DIR) != FR_OK) return 0;
+    while (f_readdir(&dir, &info) == FR_OK && info.fname[0]) {
+        if (info.fattrib & AM_DIR) continue;
+        const size_t len = strlen(info.fname);
+        if (len < 5 || strcasecmp(info.fname + len - 4, ".ini") != 0) continue;
+        snprintf(from, sizeof(from), CONFIG_DIR "/%s", info.fname);
+        snprintf(to, sizeof(to), "%s/%s", unlinked, info.fname);
+        f_unlink(to); // an older copy of the same game
+        if (f_rename(from, to) == FR_OK) ++moved;
+    }
+    f_closedir(&dir);
+    if (game_ini_linked) {
+        game_ini_linked = false;
+        if (palette_from_game) palette_cfg_restore();
+    }
+    return moved;
+}
+
+/* F6..F9 in the game */
+static void handle_palette_hotkeys() {
+    bool changed = false;
+    if (palette_random_requested) { // F6: shown only, the menu's palette kept
+        palette_random_requested = false;
+        palette_random_turn(palette_temp_hue, palette_temp_sat);
+        palette_temp_active = true;
+        changed = true;
+    }
+    if (palette_random_persist_requested) { // F7: a random CUSTOM, linked to the game
+        palette_random_persist_requested = false;
+        if (settings.nes_palette < NES_PALETTE_CUSTOM) settings.custom_base = settings.nes_palette;
+        settings.nes_palette = NES_PALETTE_CUSTOM;
+        uint16_t hue;
+        uint8_t sat;
+        palette_random_turn(hue, sat); // SETTINGS is packed: no references to its fields
+        settings.custom_hue = hue;
+        settings.custom_sat = sat;
+        palette_temp_active = false;
+        link_game_palette();
+        changed = true;
+    }
+    if (palette_save_requested) { // F8: the palette on screen, linked to the game
+        palette_save_requested = false;
+        if (palette_temp_active) { // an F6 palette becomes the game's CUSTOM one
+            if (settings.nes_palette < NES_PALETTE_CUSTOM) settings.custom_base = settings.nes_palette;
+            settings.nes_palette = NES_PALETTE_CUSTOM;
+            settings.custom_hue = palette_temp_hue;
+            settings.custom_sat = palette_temp_sat;
+            palette_temp_active = false;
+        }
+        link_game_palette();
+        changed = true;
+    }
+    if (palette_default_requested) { // F9: Default, shown only
+        palette_default_requested = false;
+        settings.nes_palette = 0;
+        palette_temp_active = false;
+        changed = true;
+    }
+    if (changed) updatePalette(settings.palette);
 }
 
 typedef bool (*menu_callback_t)();
@@ -1481,84 +2130,162 @@ typedef struct __attribute__((__packed__)) {
     const void* value;
     menu_callback_t callback;
     uint8_t max_value;
-    char value_list[15][10];
+    char value_list[NES_PALETTE_CUSTOM + 1][10];
     menu_visibility_e visibility = MENU_ALWAYS;
 } MenuItem;
 
+static void state_name(char *name, size_t size) {
+    if (save_slot) snprintf(name, size, "%s_%d", rom_filename, save_slot);
+    else snprintf(name, size, "%s", rom_filename);
+}
+
 bool save() {
-    char pathname[255];
-
-    if (save_slot) {
-        sprintf(pathname, "%s_%d", rom_filename, save_slot);
-    }
-    else {
-        sprintf(pathname, "%s", rom_filename);
-    }
-
-    save_state(pathname);
-    return true;
+    if (!rom_filename) return false;
+    /* Finish the movie's metadata before another file is written; the save
+       state keeps the movie position. */
+    if (replay_mode == REPLAY_RECORD)
+        replay_checkpoint();
+    const replay_state_t replay_state = replay_make_state();
+    static char name[255]; // static: called on InfoNES' deep stack
+    state_name(name, sizeof(name));
+    return save_state(name, &replay_state, sizeof(replay_state));
 }
 
 bool load() {
-    char pathname[255];
-
-    if (save_slot) {
-        sprintf(pathname, "%s_%d", rom_filename, save_slot);
-    }
-    else {
-        sprintf(pathname, "%s", rom_filename);
-    }
-
-    load_state(pathname);
+    if (!rom_filename) return false;
+    replay_state_t replay_state = {};
+    static char name[255]; // static: called on InfoNES' deep stack
+    state_name(name, sizeof(name));
+    if (!load_state(name, &replay_state, sizeof(replay_state))) return false;
+    replay_restore_state(replay_state); // the movie is cut at the state ("cancelled future")
     return true;
 }
 
+/* ------------------------------------------------------------------------
+ * Clocks (CPU, VREG, flash and PSRAM), as in the other murmHandheld
+ * emulators: /.config/nes/<platform>/<video>/clocks.cfg
+ * ---------------------------------------------------------------------- */
+#if PICO_RP2350
+static const uint16_t cpu_freqs[] = { 252, 366, 378, 396, 404, 408, 412, 416, 420, 424, 432, 504, 528 };
+static const uint16_t flash_opts[] = { 66, 84, 100, 133, 166 };
+static const int16_t volt_opts[] = { CLOCKS_VOLTAGE_AUTO, VREG_VOLTAGE_1_30, VREG_VOLTAGE_1_35,
+    VREG_VOLTAGE_1_40, VREG_VOLTAGE_1_50, VREG_VOLTAGE_1_60, VREG_VOLTAGE_1_65,
+    VREG_VOLTAGE_1_70, VREG_VOLTAGE_1_80 };
+static const char* const volt_labels[] = { "Auto", "1.30 V", "1.35 V", "1.40 V", "1.50 V",
+    "1.60 V", "1.65 V", "1.70 V", "1.80 V" };
+#define CONFIG_FLASH_KEY "flash_freq"
+#else
+static const uint16_t cpu_freqs[] = { 252, 366, 378, 396, 404, 408, 412, 416, 420, 424, 432 };
+static const uint16_t flash_opts[] = { 2, 4, 6, 8 };
+static const int16_t volt_opts[] = { CLOCKS_VOLTAGE_AUTO };
+#define CONFIG_FLASH_KEY "flash_div"
+#endif
+static const uint16_t psram_opts[] = { 66, 84, 100, 133, 166 };
 
-const MenuItem menu_items[] = {
-    { "Player 1: %s", ARRAY, &settings.player_1_input, nullptr, 3, { "Keyboard ", "Gamepad 1", "Gamepad 2", "Combined " } },
-    { "Player 2: %s", ARRAY, &settings.player_2_input, nullptr, 2, { "Keyboard ", "Gamepad 1", "Gamepad 2" } },
-    { "Swap AB <> BA: %s", ARRAY, &settings.swap_ab, nullptr, 1, {"NO ", "YES"} },
-    { "" },
-    { "Volume: %d", INT, &settings.snd_vol, nullptr, 8 },
-#if VGA
-    { "", NONE, nullptr, nullptr, 0, {}, MENU_VGA_ONLY },
-    { "Flash line: %s", ARRAY, &settings.flash_line, nullptr, 1, { "NO ", "YES" }, MENU_VGA_RGB333_ONLY },
-    { "Flash frame: %s", ARRAY, &settings.flash_frame, nullptr, 1, { "NO ", "YES" }, MENU_VGA_RGB333_ONLY },
-    { "VGA Mode: %s", ARRAY, &settings.palette, nullptr, 1, { "RGB333", "RGB222" }, MENU_VGA_ONLY },
-#endif
-#if TFT
-    { "" },
-    { "Investion %s", ARRAY, &settings.inversion, nullptr, 1, { "NO ", "YES" } },
-#endif
-#if SOFTTV
-    { "" },
-    { "TV system %s", ARRAY, &settings.tv_system, nullptr, 1, { "PAL ", "NTSC" } },
-    { "Colors: %s", ARRAY, &settings.tv_color, nullptr, 1, { "NO ", "YES" } },
-    { "Shift Lines: %s", ARRAY, &settings.tv_shift_lines, nullptr, 1, { "NO ", "YES" } },
-    { "Shift half frame: %s", ARRAY, &settings.tv_shift_half_frame, nullptr, 1, { "NO ", "YES" } },
-#endif
-    { "" },
-    { "NES Palette: %s", ARRAY, &settings.nes_palette, nullptr, 1, { "Default ", "Colorful" } },
-    { "Timing: %s", ARRAY, &settings.nes_timing, nullptr, 3, { "Auto ", "NTSC ", "PAL  ", "Dendy" } },
-    { "Game Genie", CHEATS },
-    { "Save state: %i", INT, &save_slot, &save, 5 },
-    { "Load state: %i", INT, &save_slot, &load, 5 },
-    { "" },
-    { "Back to ROM select", ROM_SELECT },
-    { "Hard Reset", RESET },
-    { "Return to game", RETURN },
+struct clock_settings_t {
+    uint16_t cpu, flash, psram;
+    int16_t voltage;
+    bool operator==(const clock_settings_t& o) const {
+        return cpu == o.cpu && flash == o.flash && psram == o.psram && voltage == o.voltage;
+    }
 };
-#define MENU_ITEMS_NUMBER (sizeof(menu_items) / sizeof (MenuItem))
 
-static bool menu_item_visible(const MenuItem& item) {
-    if (item.type == CHEATS) return cheats_available;
-#ifdef VGA
-    if (item.visibility == MENU_VGA_ONLY)
-        return SELECT_VGA;
-    if (item.visibility == MENU_VGA_RGB333_ONLY)
-        return SELECT_VGA && settings.palette == RGB333;
+// the board's former fixed clock is the default
+static constexpr clock_settings_t clocks_default = { CPU_FREQ, CLOCKS_FLASH_DEFAULT,
+    NES_PSRAM_DEFAULT_MHZ, CLOCKS_VOLTAGE_AUTO };
+static clock_settings_t clocks_now = clocks_default;
+
+template<typename T, size_t N>
+static uint8_t clock_index(const T (&values)[N], int value, uint8_t fallback = 0xff) {
+    for (size_t i = 0; i < N; ++i)
+        if (values[i] == value) return (uint8_t)i;
+    return fallback;
+}
+
+static const char *config_platform_name() {
+#if PICO_RP2350
+    return "rp2350";
+#else
+    return "rp2040";
 #endif
+}
+
+static const char *config_video_name() {
+#if defined(TFT)
+    return "TFT";
+#elif defined(SOFTTV)
+    return "TV-SOFT";
+#elif defined(TV)
+    return "TV";
+#elif defined(HDMI)
+    return SELECT_VGA ? "VGA" : "HDMI";
+#else
+    return "VGA";
+#endif
+}
+
+static void clocks_config_path(char* path, size_t size, bool mkdirs) {
+    if (mkdirs) {
+        config_mkdirs();
+        snprintf(path, size, CONFIG_DIR "/%s", config_platform_name());
+        f_mkdir(path);
+        snprintf(path, size, CONFIG_DIR "/%s/%s", config_platform_name(), config_video_name());
+        f_mkdir(path);
+    }
+    snprintf(path, size, CONFIG_DIR "/%s/%s/clocks.cfg", config_platform_name(), config_video_name());
+}
+
+static bool clocks_load_config(clock_settings_t& result) {
+    char path[256];
+    clocks_config_path(path, sizeof path, false);
+    FIL file;
+    if (f_open(&file, path, FA_READ) != FR_OK) return false;
+    char data[128] = {};
+    UINT got = 0;
+    const FRESULT fr = f_read(&file, data, sizeof data - 1, &got);
+    const FRESULT close_fr = f_close(&file);
+    if (fr != FR_OK || close_fr != FR_OK || !got || got == sizeof data - 1) return false;
+    unsigned cpu, flash, psram;
+    int voltage;
+    if (sscanf(data, "cpu_freq=%u\n" CONFIG_FLASH_KEY "=%u\npsram_freq=%u\nvoltage=%d",
+               &cpu, &flash, &psram, &voltage) != 4) return false;
+    if (clock_index(cpu_freqs, (int)cpu) == 0xff || clock_index(flash_opts, (int)flash) == 0xff ||
+        clock_index(psram_opts, (int)psram) == 0xff || clock_index(volt_opts, voltage) == 0xff)
+        return false;
+    result = { (uint16_t)cpu, (uint16_t)flash, (uint16_t)psram, (int16_t)voltage };
     return true;
+}
+
+static bool clocks_save_config() {
+    char path[256], data[128];
+    if (sd_mount() != FR_OK) return false;
+    clocks_config_path(path, sizeof path, true);
+    const int len = snprintf(data, sizeof data,
+        "cpu_freq=%u\r\n" CONFIG_FLASH_KEY "=%u\r\npsram_freq=%u\r\nvoltage=%d\r\n",
+        (unsigned)clocks_now.cpu, (unsigned)clocks_now.flash, (unsigned)clocks_now.psram,
+        (int)clocks_now.voltage);
+    if (len <= 0 || len >= (int)sizeof data) return false;
+    FIL file;
+    if (f_open(&file, path, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) return false;
+    UINT written = 0;
+    const FRESULT fr = f_write(&file, data, (UINT)len, &written);
+    const FRESULT close_fr = f_close(&file);
+    return fr == FR_OK && close_fr == FR_OK && written == (UINT)len;
+}
+
+static bool clocks_apply(const clock_settings_t& s) {
+    if (render_ready) multicore_lockout_start_blocking();
+    const bool ok = clocks_set(s.cpu, s.flash, s.voltage);
+    if (ok) {
+        clocks_now = s;
+        nes_psram_set_max_mhz(s.psram);
+        nes_psram_reclock();
+        adjust_clk();
+        if (sound_initialized) i2s_reclock(&i2s_config);
+        ch_services_reclock(); // gamepad, keyboard and SD of Common
+    }
+    if (render_ready) multicore_lockout_end_blocking();
+    return ok;
 }
 
 enum : uint8_t {
@@ -1568,7 +2295,8 @@ enum : uint8_t {
     MENU_BTN_RIGHT  = 1u << 3,
     MENU_BTN_START  = 1u << 4,
     MENU_BTN_SELECT = 1u << 5,
-    MENU_BTN_BACK   = 1u << 6
+    MENU_BTN_BACK   = 1u << 6,
+    MENU_BTN_A      = 1u << 7
 };
 
 static uint8_t menu_buttons() {
@@ -1580,10 +2308,182 @@ static uint8_t menu_buttons() {
     if (gamepad1_bits.start || keyboard_bits.start) buttons |= MENU_BTN_START;
     if (gamepad1_bits.select || keyboard_bits.select) buttons |= MENU_BTN_SELECT;
     if (gamepad1_bits.b || keyboard_bits.b) buttons |= MENU_BTN_BACK;
+    if (gamepad1_bits.a || keyboard_bits.a) buttons |= MENU_BTN_A;
     return buttons;
 }
 
-static void cheat_add_menu() {
+static void __noinline clocks_menu() {
+    enum { ITEM_CPU, ITEM_VOLT, ITEM_FLASH, ITEM_PSRAM };
+    uint8_t items[4];
+    unsigned count = 0;
+    items[count++] = ITEM_CPU;
+#if PICO_RP2350
+    items[count++] = ITEM_VOLT;
+#endif
+    items[count++] = ITEM_FLASH;
+    if (nes_psram_available()) items[count++] = ITEM_PSRAM;
+
+    uint8_t cpu_idx, flash_idx, psram_idx, volt_idx;
+    const auto sync = [&]() {
+        cpu_idx = clock_index(cpu_freqs, clocks_now.cpu, 0);
+        flash_idx = clock_index(flash_opts, clocks_now.flash, 0);
+        psram_idx = clock_index(psram_opts, clocks_now.psram, 0);
+        volt_idx = clock_index(volt_opts, clocks_now.voltage, 0);
+    };
+    sync();
+    bool applied = false;
+    unsigned cursor = 0;
+    uint8_t previous = menu_buttons();
+    draw_window("Clocks", 0, 0, TEXTMODE_COLS, TEXTMODE_ROWS);
+    for (;;) {
+        const uint8_t held = menu_buttons();
+        const uint8_t pressed = held & ~previous;
+        previous = held;
+        // B, or Select / Esc / Backspace, or F10
+        if ((pressed & (MENU_BTN_BACK | MENU_BTN_SELECT)) || filebrowser_toggle_requested) {
+            filebrowser_toggle_requested = false;
+            if (applied && !clocks_save_config()) {
+                draw_text("Clock settings not saved!", 2, 22, 12, 0);
+                sleep_ms(1200);
+            }
+            return;
+        }
+        if ((pressed & MENU_BTN_DOWN) && cursor + 1 < count) ++cursor;
+        if ((pressed & MENU_BTN_UP) && cursor) --cursor;
+        uint8_t* value = &cpu_idx;
+        unsigned max = count_of(cpu_freqs) - 1;
+        switch (items[cursor]) {
+            case ITEM_VOLT: value = &volt_idx; max = count_of(volt_opts) - 1; break;
+            case ITEM_FLASH: value = &flash_idx; max = count_of(flash_opts) - 1; break;
+            case ITEM_PSRAM: value = &psram_idx; max = count_of(psram_opts) - 1; break;
+            default: break;
+        }
+        if ((pressed & MENU_BTN_RIGHT) && *value < max) ++*value;
+        if ((pressed & MENU_BTN_LEFT) && *value) --*value;
+        if (pressed & (MENU_BTN_A | MENU_BTN_START)) {
+            const clock_settings_t selected = { cpu_freqs[cpu_idx], flash_opts[flash_idx],
+                psram_opts[psram_idx], volt_opts[volt_idx] };
+            if (clocks_apply(selected)) {
+                applied = true;
+                draw_text("Applied                    ", 2, 22, 10, 0);
+            } else {
+                draw_text("PLL cannot make this clock ", 2, 22, 12, 0);
+            }
+            sync();
+        }
+        const auto colour = [&](uint8_t i) { return items[cursor] == i ? 0 : 7; };
+        const auto bg = [&](uint8_t i) { return items[cursor] == i ? 15 : 0; };
+        char line[40];
+        snprintf(line, sizeof line, "CPU clock: %3u MHz", (unsigned)cpu_freqs[cpu_idx]);
+        draw_text(line, 2, 2, colour(ITEM_CPU), bg(ITEM_CPU));
+#if PICO_RP2350
+        snprintf(line, sizeof line, "Voltage:   %-6s", volt_labels[volt_idx]);
+        draw_text(line, 2, 3, colour(ITEM_VOLT), bg(ITEM_VOLT));
+#endif
+        snprintf(line, sizeof line, "  VREG: %4lu mV     ", (unsigned long)clocks_voltage_mv());
+        draw_text(line, 2, 4, 6, 0);
+#if PICO_RP2350
+        snprintf(line, sizeof line, "Flash max: %3u MHz", (unsigned)flash_opts[flash_idx]);
+#else
+        snprintf(line, sizeof line, "Flash div: %3u    ", (unsigned)flash_opts[flash_idx]);
+#endif
+        draw_text(line, 2, 6, colour(ITEM_FLASH), bg(ITEM_FLASH));
+        snprintf(line, sizeof line, "  Flash: %3lu MHz     ",
+                 (unsigned long)((clocks_flash_hz() + MHZ / 2) / MHZ));
+        draw_text(line, 2, 7, 6, 0);
+#if PICO_RP2350
+        snprintf(line, sizeof line, "PSRAM max: %3u MHz", (unsigned)psram_opts[psram_idx]);
+        draw_text(line, 2, 9, nes_psram_available() ? colour(ITEM_PSRAM) : 6, bg(ITEM_PSRAM));
+        if (nes_psram_available())
+            snprintf(line, sizeof line, "  PSRAM: %3lu MHz     ",
+                     (unsigned long)((nes_psram_clock_hz() + MHZ / 2) / MHZ));
+        else
+            snprintf(line, sizeof line, "  No PSRAM            ");
+        draw_text(line, 2, 10, 6, 0);
+#endif
+        draw_text("Left/Right: change A/Start: apply", 2, 12, 7, 0);
+        draw_text("B/Esc: back and save applied clocks", 2, 13, 7, 0);
+        draw_text("No picture: Ctrl+Home to reset", 2, 18, 7, 0);
+        draw_text("Or hold Select while powering on", 2, 19, 7, 0);
+        sleep_ms(25);
+    }
+}
+
+#define NES_PALETTE_NAMES "Default", "Colorful", "Mesen", "Unsatur.", "YUV", "Nestopia", \
+    "Composite", "NES Class", "Original", "PVM", "Sony CXA", "CUSTOM"
+
+
+/* The order of the murmHandheld menu (Game Boy, WonderSwan, Gamate,
+   Supervision, NES): game actions first, then Demo, the settings, Hard Reset
+   last.  At most TEXTMODE_ROWS - 2 lines (the title and the build line). */
+const MenuItem menu_items[] = {
+    { "Return to game", RETURN, nullptr, nullptr, 0, {} },
+    { "Save state: %i", INT, &save_slot, &save, 8, {} },
+    { "Load state: %i", INT, &save_slot, &load, 8, {} },
+    { "Reset to ROM select", ROM_SELECT, nullptr, nullptr, 0, {} },
+    { "Start recording game", START_RECORD, nullptr, nullptr, 0, {} },
+    { "Play recording game", PLAY_RECORD, nullptr, nullptr, 0, {} },
+    { "", NONE, nullptr, nullptr, 0, {} },
+    { "Demo time:      %s", ARRAY, &settings.demo_duration, nullptr, 7,
+      { "15 sec", "30 sec", "45 sec", "1 min", "2 min", "3 min", "5 min", "10 min" } },
+    { "Demo name OSD:  %s", ARRAY, &settings.demo_name, nullptr, 1, { "OFF", "ON " } },
+    { "Demo timer OSD: %s", ARRAY, &settings.demo_timer, nullptr, 1, { "OFF", "ON " } },
+    { "Start Demo", START_DEMO, nullptr, nullptr, 0, {} },
+    { "", NONE, nullptr, nullptr, 0, {} },
+    { "Player 1: %s", ARRAY, &settings.player_1_input, nullptr, 3, { "Keyboard ", "Gamepad 1", "Gamepad 2", "Combined " } },
+    { "Player 2: %s", ARRAY, &settings.player_2_input, nullptr, 2, { "Keyboard ", "Gamepad 1", "Gamepad 2" } },
+    { "Swap AB <> BA: %s", ARRAY, &settings.swap_ab, nullptr, 1, {"NO ", "YES"} },
+    { "Volume: %d", INT, &settings.snd_vol, nullptr, 8, {} },
+#if VGA
+    { "Flash line: %s", ARRAY, &settings.flash_line, nullptr, 1, { "NO ", "YES" }, MENU_VGA_RGB333_ONLY },
+    { "Flash frame: %s", ARRAY, &settings.flash_frame, nullptr, 1, { "NO ", "YES" }, MENU_VGA_RGB333_ONLY },
+    { "VGA Mode: %s", ARRAY, &settings.palette, nullptr, 1, { "RGB333", "RGB222" }, MENU_VGA_ONLY },
+#endif
+#if TFT
+    { "Investion %s", ARRAY, &settings.inversion, nullptr, 1, { "NO ", "YES" } },
+#endif
+#if SOFTTV
+    { "TV system %s", ARRAY, &settings.tv_system, nullptr, 1, { "PAL ", "NTSC" } },
+    { "Colors: %s", ARRAY, &settings.tv_color, nullptr, 1, { "NO ", "YES" } },
+    { "Shift Lines: %s", ARRAY, &settings.tv_shift_lines, nullptr, 1, { "NO ", "YES" } },
+    { "Shift half frame: %s", ARRAY, &settings.tv_shift_half_frame, nullptr, 1, { "NO ", "YES" } },
+#endif
+    { "NES Palette: %-9s", ARRAY, &settings.nes_palette, nullptr, NES_PALETTE_CUSTOM, { NES_PALETTE_NAMES } },
+    { "", GAME_INI, nullptr, &game_ini_action, 0, {} },
+    { "Timing: %s", ARRAY, &settings.nes_timing, nullptr, 3, { "Auto ", "NTSC ", "PAL  ", "Dendy" } },
+    { "Game Genie", CHEATS, nullptr, nullptr, 0, {} },
+    { "Clocks", CLOCKS, nullptr, nullptr, 0, {} },
+    { "", NONE, nullptr, nullptr, 0, {} },
+    { "Unlink all sticky game palettes", UNLINK_ALL, nullptr, nullptr, 0, {} },
+    { "Hard Reset", HARD_RESET, nullptr, nullptr, 0, {} },
+};
+#define MENU_ITEMS_NUMBER (sizeof(menu_items) / sizeof (MenuItem))
+static_assert(MENU_ITEMS_NUMBER <= TEXTMODE_ROWS - 2, "the menu must fit the screen");
+
+static bool menu_item_visible(const MenuItem& item) {
+#ifdef VGA
+    if (item.visibility == MENU_VGA_ONLY)
+        return SELECT_VGA;
+    if (item.visibility == MENU_VGA_RGB333_ONLY)
+        return SELECT_VGA && settings.palette == RGB333;
+#endif
+    return true;
+}
+
+/* the items that need the running cartridge are grey without it */
+static bool menu_item_available(const MenuItem& item, const bool running) {
+    if (item.type == NONE) return false;
+    if (item.type == RETURN) return running;
+    if (item.type == CHEATS) return running && cheats_available;
+    if (item.callback == &save || item.callback == &load || item.type == GAME_INI)
+        return running && game_loaded;
+    if (item.type == START_RECORD || item.type == PLAY_RECORD)
+        return menu_from_browser ? is_rom_filename(fb_location.filename)
+                                 : running && game_loaded && !rom_image_damaged;
+    return true;
+}
+
+static void __noinline cheat_add_menu() {
     static constexpr char alphabet[] = "APZLGITYEOXUKSVN";
     uint8_t digits[8] = {};
     unsigned count = 8, cursor = 0;
@@ -1638,7 +2538,7 @@ static void cheat_add_menu() {
     kbd_gg_key = -1;
 }
 
-static void cheat_menu() {
+static void __noinline cheat_menu() {
     unsigned cursor = 0, offset = 0;
     const unsigned rows = TEXTMODE_ROWS - 3;
     uint8_t previous = menu_buttons();
@@ -1679,19 +2579,50 @@ static void cheat_menu() {
     }
 }
 
+static void menu_draw_frame() {
+    clrScr(0);
+    char footer[TEXTMODE_COLS];
+    snprintf(footer, TEXTMODE_COLS, ":: %s ::", PICO_PROGRAM_NAME);
+    draw_text(footer, TEXTMODE_COLS / 2 - strlen(footer) / 2, 0, 11, 1);
+    snprintf(footer, TEXTMODE_COLS, ":: %s build %s %s ::", PICO_PROGRAM_VERSION_STRING, __DATE__,
+             __TIME__);
+    draw_text(footer, TEXTMODE_COLS / 2 - strlen(footer) / 2, TEXTMODE_ROWS - 1, 11, 1);
+}
+
+static void __noinline menu_message(const char *text) {
+    char line[TEXTMODE_COLS + 1];
+    snprintf(line, sizeof(line), " %s ", text);
+    draw_text(line, 1, TEXTMODE_ROWS - 1, 12, 1);
+    sleep_ms(1300);
+}
+
+/* The settings: START+SELECT in the game (running = true), F10 or Menu in
+   the browser.  ROM_SELECT: open the browser; `pending` asks InfoNES_Menu()
+   for a cartridge start (Start/Play recording, Start Demo). */
 int menu(bool opened_by_hotkey) {
+    const bool running = game_running;
     bool exit = false;
     bool select_rom = false;
     graphics_set_mode(TEXTMODE_DEFAULT);
-    char footer[TEXTMODE_COLS];
     int current_item = 0;
     int last_visible_count = -1;
+    const uint8_t palette_before[4] = { settings.nes_palette, settings.custom_base,
+                                        (uint8_t)(settings.custom_hue >> 1), settings.custom_sat };
+    /* a launcher started this firmware (/.firmware): Hard Reset returns there */
+    static FILINFO marker; // static: the menu runs on InfoNES' deep stack
+    const bool return_to_launcher = f_stat("/.firmware", &marker) == FR_OK &&
+                                    !(marker.fattrib & AM_DIR);
     // Consume the Start+Select combination which opened the menu. In
     // particular, releasing Enter before Backspace must NOT close it.
     bool wait_hotkey_release = opened_by_hotkey;
     uint8_t prev_buttons = menu_buttons();
+    filebrowser_toggle_requested = false;
     while (!exit) {
         sleep_ms(25);
+        if (filebrowser_toggle_requested) { // F10: game -> browser -> settings -> game
+            filebrowser_toggle_requested = false;
+            break;
+        }
         const uint8_t held = menu_buttons();
         uint8_t pressed = held & (uint8_t)~prev_buttons;
         prev_buttons = held;
@@ -1705,19 +2636,25 @@ int menu(bool opened_by_hotkey) {
         // Hide VGA controls there, and hide dither controls in VGA RGB222.
         int visible[MENU_ITEMS_NUMBER];
         int visible_count = 0;
-        for (int i = 0; i < MENU_ITEMS_NUMBER; ++i) {
+        for (int i = 0; i < (int)MENU_ITEMS_NUMBER; ++i) {
             if (menu_item_visible(menu_items[i]))
                 visible[visible_count++] = i;
         }
-        if (!menu_item_visible(menu_items[current_item]))
-            current_item = 0;
-        int current_pos = 0;
-        while (visible[current_pos] != current_item)
-            ++current_pos;
+        const auto selectable = [&](int i) { return menu_item_available(menu_items[i], running); };
+        int current_pos = -1;
+        for (int p = 0; p < visible_count; ++p)
+            if (visible[p] == current_item) current_pos = p;
+        if (current_pos < 0 || !selectable(current_item)) {
+            current_pos = 0;
+            while (current_pos < visible_count && !selectable(visible[current_pos])) ++current_pos;
+            if (current_pos == visible_count) current_pos = 0;
+            current_item = visible[current_pos];
+        }
         auto move_cursor = [&](int direction) {
-            do {
+            for (int n = 0; n < visible_count; ++n) {
                 current_pos = (current_pos + visible_count + direction) % visible_count;
-            } while (menu_items[visible[current_pos]].type == NONE);
+                if (selectable(visible[current_pos])) break;
+            }
             current_item = visible[current_pos];
         };
         if (pressed & MENU_BTN_DOWN)
@@ -1728,19 +2665,14 @@ int menu(bool opened_by_hotkey) {
         // RGB333/RGB222 changes the menu height while it is open.
         // Clear old rows and restore the header/footer on layout changes.
         if (visible_count != last_visible_count) {
-            clrScr(0);
-            snprintf(footer, TEXTMODE_COLS, ":: %s ::", PICO_PROGRAM_NAME);
-            draw_text(footer, TEXTMODE_COLS / 2 - strlen(footer) / 2, 0, 11, 1);
-            snprintf(footer, TEXTMODE_COLS, ":: %s build %s %s ::", PICO_PROGRAM_VERSION_STRING, __DATE__,
-                     __TIME__);
-            draw_text(footer, TEXTMODE_COLS / 2 - strlen(footer) / 2, TEXTMODE_ROWS - 1, 11, 1);
+            menu_draw_frame();
             last_visible_count = visible_count;
         }
         for (int row = 0; row < visible_count; ++row) {
             int i = visible[row];
             uint8_t y = row + ((TEXTMODE_ROWS - visible_count) >> 1);
             uint8_t x = TEXTMODE_COLS / 2 - 10;
-            uint8_t color = 0xFF;
+            uint8_t color = selectable(i) ? 0xFF : 6;
             uint8_t bg_color = 0x00;
             if (current_item == i) {
                 color = 0x01;
@@ -1753,6 +2685,12 @@ int menu(bool opened_by_hotkey) {
                     prev_buttons = menu_buttons();
                     last_visible_count = -1;
                     break; // redraw the main menu on the next iteration
+                }
+                if (item->type == CLOCKS && activate) {
+                    clocks_menu();
+                    prev_buttons = menu_buttons();
+                    last_visible_count = -1;
+                    break;
                 }
                 switch (item->type) {
                     case INT:
@@ -1767,43 +2705,9 @@ int menu(bool opened_by_hotkey) {
                             }
                         }
                         break;
-                    case SAVE:
-                        if (activate) {
-                            save_state((char *)rom_filename);
-                            exit = true;
-                        }
-                        break;
-                    case LOAD:
-                        if (activate) {
-                            load_state((char *)rom_filename);
-                            exit = true;
-                        }
-                        break;
                     case RETURN:
                         if (activate)
                             exit = true;
-                        break;
-                    case RESET:
-                        if (activate) {
-                            // START held during pico-launcher boot selects USB update mode.
-                            while (menu_buttons() & MENU_BTN_START) sleep_ms(10);
-                            prev_buttons = menu_buttons();
-                            FILINFO marker;
-                            FRESULT fr = f_stat("/.firmware", &marker);
-                            if (fr == FR_OK && !(marker.fattrib & AM_DIR))
-                                fr = f_unlink("/.firmware");
-                            if (fr == FR_OK || fr == FR_NO_FILE) {
-                                save_config();
-                                f_unmount("");
-                                nes_safe_reset();
-                            } else {
-                                printf("E removing /.firmware: %d\n", (int)fr);
-                                draw_text("Cannot remove /.firmware", 1, TEXTMODE_ROWS - 1, 12, 1);
-                                sleep_ms(1300);
-                                last_visible_count = -1;
-                                prev_buttons = menu_buttons();
-                            }
-                        }
                         break;
                     case ROM_SELECT:
                         if (activate) {
@@ -1813,16 +2717,71 @@ int menu(bool opened_by_hotkey) {
                             exit = true;
                         }
                         break;
-                    case USB_DEVICE:
+                    case START_RECORD:
+                    case PLAY_RECORD:
                         if (activate) {
-                            clrScr(1);
-                            draw_text((char *)"Mount me as USB drive...", 30, 15, 7, 1);
-                            // in_flash_drive();
-                            nes_safe_reset();
+                            if (menu_from_browser) {
+                                // the cartridge under the browser cursor (as R / P)
+                                static char path[sizeof(fb_location.directory) + sizeof(fb_location.filename)];
+                                snprintf(path, sizeof(path), "%s\\%s", fb_location.directory, fb_location.filename);
+                                const bool loaded = filebrowser_loadfile(path);
+                                last_visible_count = -1;
+                                while (menu_buttons() & MENU_BTN_START) sleep_ms(10);
+                                prev_buttons = menu_buttons();
+                                if (!loaded) break;
+                            }
+                            replay_start_mode = item->type == START_RECORD ? REPLAY_START_RECORD
+                                                                           : REPLAY_START_PLAYBACK;
+                            demo_active = false;
+                            pending = PENDING_RELAUNCH;
+                            exit = true;
                         }
+                        break;
+                    case START_DEMO:
+                        if (activate) {
+                            // the directory of the running cartridge, or the browser's one
+                            snprintf(demo_dir, sizeof(demo_dir), "%s",
+                                     running && !menu_from_browser && game_loaded ? rom_dir
+                                                                                 : fb_location.directory);
+                            demo_active = true;
+                            demo_current_name[0] = '\0';
+                            pending = PENDING_DEMO_NEXT;
+                            exit = true;
+                        }
+                        break;
+                    case UNLINK_ALL:
+                        if (activate) {
+                            char line[TEXTMODE_COLS];
+                            snprintf(line, sizeof(line), "Unlinked: %u (to " CONFIG_DIR "/unlinked)",
+                                     unlink_all_game_palettes());
+                            while (menu_buttons() & MENU_BTN_START) sleep_ms(10);
+                            menu_message(line);
+                            prev_buttons = menu_buttons();
+                            last_visible_count = -1;
+                        }
+                        break;
+                    case HARD_RESET:
+                        if (activate) {
+                            // START held during pico-launcher boot selects USB update mode.
+                            while (menu_buttons() & MENU_BTN_START) sleep_ms(10);
+                            prev_buttons = menu_buttons();
+                            const FRESULT fr = return_to_launcher ? f_unlink("/.firmware") : FR_OK;
+                            if (fr == FR_OK || fr == FR_NO_FILE) {
+                                replay_stop();
+                                save_config();
+                                nes_safe_reset();
+                            }
+                            menu_message("Cannot remove /.firmware");
+                            last_visible_count = -1;
+                            prev_buttons = menu_buttons();
+                        }
+                        break;
+                    default:
+                        break;
                 }
                 if (nullptr != item->callback && activate) {
-                    exit = item->callback();
+                    if (item->type == GAME_INI) item->callback();
+                    else exit = item->callback();
                 }
             }
             static char result[80];
@@ -1836,8 +2795,13 @@ int menu(bool opened_by_hotkey) {
                 case TEXT:
                     snprintf(result, TEXTMODE_COLS, item->text, item->value);
                     break;
-                case NONE:
-                    color = 6;
+                case GAME_INI:
+                    snprintf(result, TEXTMODE_COLS, "%s", game_ini_linked ? "Unlink game palette  "
+                                                                          : "Link palette to game ");
+                    break;
+                case HARD_RESET:
+                    snprintf(result, TEXTMODE_COLS, "%s", return_to_launcher ? "Return to launcher" : item->text);
+                    break;
                 default:
                     snprintf(result, TEXTMODE_COLS, "%s", item->text);
             }
@@ -1850,7 +2814,6 @@ int menu(bool opened_by_hotkey) {
         #ifdef TFT
         if (INVERSION != settings.inversion) {
             save_config();
-            f_unmount("");
             nes_safe_reset();
         }
         #endif
@@ -1860,10 +2823,17 @@ int menu(bool opened_by_hotkey) {
     graphics_set_tv(settings.tv_system == 0, settings.tv_color,
                     settings.tv_shift_lines, settings.tv_shift_half_frame);
 #endif
-    if (ROM) InfoNES_SetRegion(detect_nes_region()); // timing may have been changed in the menu
+    if (running) InfoNES_SetRegion(detect_nes_region()); // timing may have been changed in the menu
 
+    const uint8_t palette_after[4] = { settings.nes_palette, settings.custom_base,
+                                       (uint8_t)(settings.custom_hue >> 1), settings.custom_sat };
+    if (memcmp(palette_before, palette_after, sizeof(palette_after)) != 0) {
+        palette_temp_active = false;
+        // a game's linked palette changed in the menu stays the game's one
+        if (palette_from_game && game_ini_linked) write_game_palette_ini();
+    }
     updatePalette(settings.palette);
-    set_game_graphics_mode();
+    if (running && !select_rom && pending == PENDING_NONE) set_game_graphics_mode();
     save_config();
     return select_rom ? ROM_SELECT : 0;
 }
@@ -1878,15 +2848,35 @@ int InfoNES_LoadFrame() {
     const bool select = (held & MENU_BTN_SELECT) != 0;
     if (!start && !select)
         menu_hotkey_armed = true;
+    handle_palette_hotkeys();
+    if (filebrowser_toggle_requested) { // F10: the browser over the game
+        filebrowser_toggle_requested = false;
+        pending = PENDING_BROWSER;
+        return -2;
+    }
     if (menu_hotkey_armed && start && select) {
         menu_hotkey_armed = false;
-        if (menu(true) == ROM_SELECT) {
-            return -2; // restart emulation for the newly selected PSRAM ROM
+        const uint64_t menu_started_at = time_us_64();
+        const int result = menu(true);
+        if (demo_active && demo_game_started_at) { // the menu does not eat the Demo time
+            const uint64_t pause = time_us_64() - menu_started_at;
+            demo_game_started_at += pause;
+            demo_title_until += pause;
         }
-        //if(selected == USB_DEVICE) {
-        //    return -2; // TODO: enum
-        //}
+        if (result == ROM_SELECT) {
+            pending = PENDING_BROWSER;
+            return -2;
+        }
+        if (pending != PENDING_NONE) return -2; // Start/Play recording, Start Demo
     }
+    if (demo_active && demo_game_started_at) {
+        const uint8_t idx = settings.demo_duration < count_of(demo_seconds) ? settings.demo_duration : 0;
+        if (time_us_64() - demo_game_started_at >= (uint64_t)demo_seconds[idx] * 1000000ull) {
+            pending = PENDING_DEMO_NEXT;
+            return -2;
+        }
+    }
+    osd_update();
     frames++;
 
     return 0;
@@ -2065,52 +3055,25 @@ static int testPins(uint32_t pin0, uint32_t pin1) {
     return res;
 }
 
-#if PICO_RP2350
-/* Match Gamate's frequency-dependent QMI M0 timing instead of assuming that
- * the same hard-coded dividers are safe at every CPU_FREQ.  Reconfigure the
- * Flash bus BEFORE increasing clk_sys; the old boot clock stays safe, too. */
-static void __not_in_flash_func(nes_flash_timings)(uint32_t target_hz) {
-    const uint32_t max_flash_hz = 88u * 1000000u;
-    uint32_t divisor = (target_hz + max_flash_hz - 1u) / max_flash_hz;
-    if (divisor < 2u && target_hz > 100u * 1000000u)
-        divisor = 2u;
-    uint32_t rxdelay = divisor;
-    if (target_hz / divisor > 100u * 1000000u)
-        ++rxdelay;
-    qmi_hw->m[0].timing = 0x60007000u |
-                          (rxdelay << QMI_M0_TIMING_RXDELAY_LSB) |
-                          (divisor << QMI_M0_TIMING_CLKDIV_LSB);
-}
-#endif
-
 int main() {
-#ifndef BUILD_IN_GAMES
+    activity_led_init(); // the LED: SD card and flash erase/program only
+    // the default directory (set here: not 768 bytes of .data)
+    strcpy(rom_dir, "\\NES");
+    strcpy(demo_dir, "\\NES");
+    strcpy(fb_location.directory, "\\NES");
+    launcher_owner = ch_launcher_take_owner((uint32_t)(uintptr_t)&__flash_binary_start);
+#if CH_EMBEDDED_RESIDENT
+    nes_install_resident();
+#endif
     detect_flash_size();
-#endif
-#if !PICO_RP2040
-    vreg_disable_voltage_limit();
-    vreg_set_voltage(VREG_VOLTAGE_1_60);
-    sleep_ms(33);
-    nes_flash_timings(CPU_FREQ * 1000000u);
-    set_sys_clock_khz(CPU_FREQ * KHZ, false);
-#else
-    hw_set_bits(&vreg_and_chip_reset_hw->vreg, VREG_AND_CHIP_RESET_VREG_VSEL_BITS);
-    sleep_ms(10);
-    set_sys_clock_khz(CPU_FREQ * KHZ, true);
-#endif
+    const bool clocks_reset = clocks_reset_magic == CLOCKS_RESET_MAGIC;
+    clocks_reset_magic = 0;
+    if (!clocks_set(clocks_default.cpu, clocks_default.flash, clocks_default.voltage))
+        clocks_now.cpu = (uint16_t)(clock_get_hz(clk_sys) / MHZ);
 
     /* Configure QMI CS1 before either core starts using ROM pointers.  On
      * RP2040 or boards without PSRAM, the loader retains its Flash fallback. */
     nes_psram_init();
-
-    gpio_init(PICO_DEFAULT_LED_PIN);
-    gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
-    for (int i = 0; i < 6; i++) {
-        sleep_ms(33);
-        gpio_put(PICO_DEFAULT_LED_PIN, true);
-        sleep_ms(33);
-        gpio_put(PICO_DEFAULT_LED_PIN, false);
-    }
 
     #if defined(VGA) || defined(HDMI) // SELECT_VGA lives in vga-nextgen: not linked for TFT / TV / SOFTTV
 #if ZERO2
@@ -2121,28 +3084,25 @@ int main() {
 #endif
     #endif
 
-    // board_init();
-    tuh_init(BOARD_TUH_RHPORT);
-
     memset(&SCREEN[0][0], 0, sizeof SCREEN);
-#if USE_PS2_KBD
-    ps2kbd.init_gpio();
+
+    /* Common's keyboard, gamepads (NES, I2C, USB) and USB host: polled on
+       core1 (render_core), initialized here, before the other PIO users
+       claim their machines */
+    ch_keyboard_set_report_hook(process_kbd_report);
+    ch_services_input_use_core1();
+    ch_services_input_init();
+#if PICO_RP2350
+    /* QSPI PSRAM CS1 is the second NES pad's data pin on some boards
+       (RP2350 Pi Zero: GPIO 8): the pad may not take it from the PSRAM. */
+    if (nes_psram_cs1_gpio() >= 0)
+        gpio_set_function((uint)nes_psram_cs1_gpio(), GPIO_FUNC_XIP_CS1);
 #endif
-#if USE_NESPAD
-    /* CS1 on some RP2350A boards shares a header pin with the external NES
-     * controller.  Do not let PIO drive the PSRAM chip select.  USB and PS/2
-     * input remain available when the external NESpad cannot be enabled. */
-    const int cs1_pin = nes_psram_cs1_gpio();
-    if (cs1_pin < 0 || (cs1_pin != NES_GPIO_CLK && cs1_pin != NES_GPIO_LAT &&
-                        cs1_pin != NES_GPIO_DATA && cs1_pin != NES_GPIO_DATA + 1)) {
-        nespad_begin(clock_get_hz(clk_sys) / 1000, NES_GPIO_CLK, NES_GPIO_DATA, NES_GPIO_LAT);
-    } else {
-        printf("NESpad disabled: GPIO %d is in use by QSPI PSRAM CS1\n", cs1_pin);
+
+    if (sd_mount() == FR_OK) {
+        f_mkdir(HOME_DIR);
+        load_config();
     }
-#endif
-    f_mount(&fs, "", 1);
-    f_mkdir(HOME_DIR);
-    load_config();
 #if SOFTTV
     graphics_set_tv(settings.tv_system == 0, settings.tv_color,
                     settings.tv_shift_lines, settings.tv_shift_half_frame);
@@ -2155,15 +3115,29 @@ int main() {
     // draw_text() into a NULL text_buffer is lost (the file browser frame is drawn only once).
     while (!render_ready) tight_loop_contents();
 
-#ifndef BUILD_IN_GAMES
-    if (is_start_locked() || !parseROM(reinterpret_cast<const uint8_t *>(rom))) {
-        InfoNES_Menu();
+    // Give the input poller time to sample SELECT on startup.
+    sleep_ms(100);
+    if (clocks_reset || gamepad1_bits.select || keyboard_bits.select) {
+        clocks_save_config(); // Ctrl+Home / Select at power-on: the firmware's clocks
+    } else {
+        clock_settings_t saved;
+        if (clocks_load_config(saved) && !(saved == clocks_now))
+            clocks_apply(saved);
     }
-#endif
+
+    // The cartridge kept in flash, unless the last start of it did not finish
+    if (flash_rom_valid()) {
+        rom_filename = (const char *)(XIP_BASE + FLASH_TARGET_OFFSET);
+        rom = (const uint8_t *)(XIP_BASE + FLASH_TARGET_OFFSET + FLASH_SECTOR_SIZE);
+        rom_loaded(rom_filename);
+        snprintf(fb_location.directory, sizeof(fb_location.directory), "%s", rom_dir);
+        snprintf(fb_location.filename, sizeof(fb_location.filename), "%s", rom_name);
+    }
+    bool start_from_game = game_loaded && !is_start_locked() &&
+                           parseROM(reinterpret_cast<const uint8_t *>(rom));
     lock_start();
-    bool start_from_game = InfoNES_Main(true);
-    while (1) {
-        sleep_ms(500);
-        start_from_game = InfoNES_Main(start_from_game);
+    while (true) {
+        start_from_game = InfoNES_Main(start_from_game) && !nes_video_failed;
+        nes_video_failed = false;
     }
 }

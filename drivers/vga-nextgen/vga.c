@@ -668,3 +668,19 @@ void clrScr(const uint8_t color) {
     #endif
     while (size--) *t_buf++ = color << 4 | ' ';
 }
+
+#ifdef HDMI
+void hdmi_adjust_clk(void);
+#endif
+void __not_in_flash_func(adjust_clk)(void) {
+#ifdef HDMI
+    if (!SELECT_VGA) {
+        hdmi_adjust_clk();
+        return;
+    }
+#endif
+    if (_SM_VGA < 0 || !lines_pattern_data) return;
+    const double fdiv = clock_get_hz(clk_sys) / 25175000.0; // the pixel clock
+    const uint32_t div32 = (uint32_t)(fdiv * (1 << 16) + 0.0);
+    PIO_VGA->sm[_SM_VGA].clkdiv = div32 & 0xfffff000;
+}

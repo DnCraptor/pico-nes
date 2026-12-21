@@ -1838,31 +1838,24 @@ extern BYTE Map4_IRQ_Present;
 extern BYTE Map4_IRQ_Present_Vbl;
 void Map4_Set_PPU_Banks();
 #include "ff.h"
-static FATFS fs;
-char* replaceSpecialCharacters(const char* str) {
-    int length = strlen(str);
-    char* newStr = static_cast<char *>(malloc(length + 1)); // Add space for the null terminator
-    int i;
-
-    for (i = 0; i < length; i++) {
-        if (isalpha(str[i]) || isdigit(str[i])) {
-            newStr[i] = str[i];
-        } else {
-            newStr[i] = '_';
-        }
-    }
-
-    newStr[length] = '\0'; // Add null terminator
-
-    return newStr;
-}
-void save_state(const char * rom_filename)
+/* The state file of a cartridge: \NES\<path with _ for other characters>.save
+   (the FATFS volume is mounted by pico-launcher Common) */
+static void state_path(char *pathname, size_t size, const char *rom_filename)
 {
-    char pathname[255];
-    sprintf(pathname, "%s\\%s.save", "NES", replaceSpecialCharacters(rom_filename));
-    FRESULT fr = f_mount(&fs, "", 1);
-    FIL fd;
-    fr = f_open(&fd, pathname, FA_CREATE_ALWAYS | FA_WRITE);
+    int n = snprintf(pathname, size, "\\NES\\");
+    for (const char *p = rom_filename; *p && n + 6 < (int)size; ++p)
+        pathname[n++] = (isalpha((unsigned char)*p) || isdigit((unsigned char)*p)) ? *p : '_';
+    snprintf(pathname + n, size - n, ".save");
+}
+static FIL state_fd; // one file object for saving and loading
+/* extra: the emulator's trailer (the movie position), after the state */
+bool save_state(const char * rom_filename, const void *extra, size_t extra_size)
+{
+    static char pathname[300]; // static: called on the emulator's deep stack
+    state_path(pathname, sizeof(pathname), rom_filename);
+    FIL &fd = state_fd;
+    if (f_open(&fd, pathname, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
+        return false;
     UINT bw;
 
     f_write(&fd, &PC, 2, &bw);
@@ -1965,19 +1958,20 @@ void save_state(const char * rom_filename)
     // a banked CHR-RAM (CHRRAM_Ext) holds the pattern tables of the game
     if (CHRRAM_Ext_Pages)
         f_write(&fd, CHRRAM_Ext, CHRRAM_Ext_Pages * 0x400, &bw);
+    if (extra && extra_size)
+        f_write(&fd, extra, extra_size, &bw);
 
-    f_close(&fd);
-
-    return;
+    return f_close(&fd) == FR_OK;
 }
 
-void load_state(const char * rom_filename)
+/* extra: filled from the trailer if the file has one (zeroed otherwise) */
+bool load_state(const char * rom_filename, void *extra, size_t extra_size)
 {
-    char pathname[255];
-    sprintf(pathname, "%s\\%s.save", "NES", replaceSpecialCharacters(rom_filename));
-    FRESULT fr = f_mount(&fs, "", 1);
-    FIL fd;
-    fr = f_open(&fd, pathname, FA_READ);
+    static char pathname[300]; // static: called on the emulator's deep stack
+    state_path(pathname, sizeof(pathname), rom_filename);
+    FIL &fd = state_fd;
+    if (f_open(&fd, pathname, FA_READ) != FR_OK)
+        return false; // no state: the running game is left as it is
     UINT br;
 
     f_read(&fd, &PC, 2, &br);
@@ -2080,8 +2074,13 @@ void load_state(const char * rom_filename)
     }
     if (CHRRAM_Ext_Pages)
         f_read(&fd, CHRRAM_Ext, CHRRAM_Ext_Pages * 0x400, &br);
+    if (extra && extra_size) {
+        memset(extra, 0, extra_size);
+        f_read(&fd, extra, extra_size, &br);
+    }
 
     if (MapperNo == 4)
         Map4_Set_PPU_Banks();
     f_close(&fd);
+    return true;
 }

@@ -372,6 +372,6 @@ void * InfoNes_GetPPURAM(size_t *size);
 
 void *InfoNes_GetSPRRAM(size_t *size);
 
-void load_state(const char *);
-void save_state(const char *);
+bool load_state(const char *, void *extra = nullptr, size_t extra_size = 0);
+bool save_state(const char *, const void *extra = nullptr, size_t extra_size = 0);
 #endif /* !InfoNES_H_INCLUDED */

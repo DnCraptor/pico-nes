@@ -16,7 +16,7 @@ if (EXISTS ${picoVscode})
     include(${picoVscode})
 endif()
 # ====================================================================================
-cmake_minimum_required(VERSION 3.13)
+cmake_minimum_required(VERSION 3.22)
 set(PICO_BOARD_HEADER_DIRS ${CMAKE_CURRENT_LIST_DIR}/boards )
 #set(PICO_PLATFORM "rp2040" CACHE STRING "Chip type")
 set(PICO_PLATFORM "rp2350" CACHE STRING "Chip type")
@@ -71,10 +71,6 @@ pico_sdk_init()
 
 add_subdirectory(infones)
 add_subdirectory(drivers/audio)
-add_subdirectory(drivers/ps2kbd)
-add_subdirectory(drivers/nespad)
-add_subdirectory(drivers/fatfs)
-add_subdirectory(drivers/sdcard)
 add_subdirectory(drivers/vga-nextgen)
 add_subdirectory(drivers/st7789)
 add_subdirectory(drivers/hdmi)
@@ -85,9 +81,7 @@ add_subdirectory(drivers/graphics)
 #target_compile_definitions(${PROJECT_NAME} PRIVATE VGA)
 
 # INCLUDE FILES THAT SHOULD BE COMPILED:
-file(GLOB_RECURSE SRC "src/*.cpp" "src/*.c"
-#        "drivers/usb/*.c"
-)
+file(GLOB_RECURSE SRC "src/*.cpp" "src/*.c")
 
 message(STATUS "Add source files:")
 foreach (SRC_FILE IN LISTS SRC)
@@ -111,12 +105,17 @@ if( ${PICO_PLATFORM} MATCHES "rp2040" )
 		SET(BUILD_NAME "m1p1-${PROJECT_NAME}")
 	endif()
 else()
-    if (m1p2launcher)
-		pico_set_linker_script(${PROJECT_NAME} "${CMAKE_SOURCE_DIR}/memmap.ld")
-	endif()
 	if ( ${PICO_BOARD} MATCHES "rp2350pizero")
         SET(BUILD_NAME "z0p2-${PROJECT_NAME}")
 	elseif ( ${PICO_BOARD} MATCHES "murmulator2")
+		# As pico-gameboy / pico-gamate: boot2 sets QE in the flash
+		# (W25Q128FV*IG ships with QE=0, so the bootrom falls back to dual BBh
+		# reads) and re-enters quad XIP at a safe divider after flash writes.
+		# Runtime flash timing comes from clocks.c.
+		pico_define_boot_stage2(m2p2_flash_boot2 "${PICO_SDK_PATH}/src/rp2350/boot_stage2/boot2_w25q080.S")
+		target_compile_definitions(m2p2_flash_boot2 PRIVATE PICO_FLASH_SPI_CLKDIV=16 PICO_FLASH_SPI_RXDELAY=2)
+		pico_set_boot_stage2(${PROJECT_NAME} m2p2_flash_boot2)
+		target_compile_definitions(${PROJECT_NAME} PRIVATE PICO_EMBED_XIP_SETUP=1)
 		SET(BUILD_NAME "m2p2-${PROJECT_NAME}")
 	elseif( ${PICO_BOARD} MATCHES "olimex-pico-pc")
 		SET(BUILD_NAME "PCp2-${PROJECT_NAME}")
@@ -141,13 +140,9 @@ target_link_libraries(nes PRIVATE
     infones
     audio
     graphics
-    
-    ps2kbd
-    nespad
-    sdcard
-    fatfs
-    
+
     pico_runtime
+    pico_rand
     pico_stdlib
     pico_multicore
     hardware_dma
@@ -160,7 +155,7 @@ target_link_libraries(nes PRIVATE
     hardware_flash
     stdc++
     
-    tinyusb_host tinyusb_board
+    tinyusb_board
 )
 
 target_include_directories(${PROJECT_NAME} PRIVATE
@@ -175,8 +170,6 @@ endif()
 pico_enable_stdio_uart(${PROJECT_NAME} 0)
 ##pico_enable_stdio_usb(${PROJECT_NAME} 1)
 
-# create map/bin/hex file etc.
-pico_add_extra_outputs(${PROJECT_NAME})
 
 # add url via pico_set_program_url
 target_link_options(${PROJECT_NAME} PRIVATE -Xlinker --print-memory-usage)
@@ -200,13 +193,19 @@ target_compile_options(${PROJECT_NAME} PUBLIC
 endif ()
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE
-        # PS2KBD
-        USE_PS2_KBD
-        # NES Gamepad
-        USE_NESPAD
-
         PICO_PROGRAM_VERSION_STRING="${PICO_PROGRAM_VERSION_STRING}"
 )
+
+# Common (the pico-launcher submodule) owns the shared FATFS, SD, keyboard,
+# gamepad (NES, I2C, USB) and USB drivers and the file browser.  The emulator
+# keeps its own renderer, audio, clocks and cartridge loader.
+if (NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/launcher/src/resident_keyboard.h")
+	message(FATAL_ERROR "Initialize/update the pico-launcher submodule (git submodule update --init launcher)")
+endif()
+add_subdirectory(launcher EXCLUDE_FROM_ALL)
+string(REGEX MATCH "^[^-]+" launcher_profile "${BUILD_NAME}")
+ch_launcher_add_common(nes_common PROFILE "${launcher_profile}" HID ON)
+target_link_libraries(${PROJECT_NAME} PRIVATE nes_common)
 
 IF(TFT)
     target_link_libraries(${PROJECT_NAME} PRIVATE st7789)
@@ -214,11 +213,15 @@ IF(TFT)
     SET(BUILD_NAME "${BUILD_NAME}-TFT")
     IF(ILI9341)
         SET(BUILD_NAME "${BUILD_NAME}-ILI9341")
+        set(launcher_video TFT-ILI9341)
         target_compile_definitions(${PROJECT_NAME} PRIVATE ILI9341)
     ELSE()
         SET(BUILD_NAME "${BUILD_NAME}-ST7789")
+        set(launcher_video TFT-ST7789)
     ENDIF()
 ELSEIF(HDMI)
+    # VGA or HDMI, found at power-on: no embedded Resident (its video is
+    # fixed); the launcher is installed from its own release.
     target_link_libraries(${PROJECT_NAME} PRIVATE vga-nextgen)
     target_link_libraries(${PROJECT_NAME} PRIVATE hdmi)
     target_compile_definitions(${PROJECT_NAME} PRIVATE VGA)
@@ -228,15 +231,37 @@ ELSEIF(TV)
     target_compile_definitions(${PROJECT_NAME} PRIVATE TV)
     target_link_libraries(${PROJECT_NAME} PRIVATE tv)
     SET(BUILD_NAME "${BUILD_NAME}-TV")
+    set(launcher_video TV)
 ELSEIF(SOFTTV)
 	target_compile_definitions(${PROJECT_NAME} PRIVATE SOFTTV)
 	target_link_libraries(${PROJECT_NAME} PRIVATE tv-software)
 	SET(BUILD_NAME "${BUILD_NAME}-TV-SOFT")
+	set(launcher_video TV-SOFT)
 ELSE()
     target_compile_definitions(${PROJECT_NAME} PRIVATE VGA)
     target_link_libraries(${PROJECT_NAME} PRIVATE vga-nextgen)
     SET(BUILD_NAME "${BUILD_NAME}-VGA")
+    set(launcher_video VGA)
 ENDIF()
+
+# The launcher's application ABI; the normal P2 UF2 of a single-video build
+# contains a board/video-matched, independently linked Resident (2 MiB is the
+# minimum flash capacity for the packed image).
+if (m1p2launcher AND NOT PICO_PLATFORM STREQUAL "rp2040")
+	ch_launcher_add_application_abi(${PROJECT_NAME} LINKER_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/memmap.ld")
+elseif (PICO_PLATFORM MATCHES "^rp2350(-arm-s)?$" AND launcher_video)
+	ch_launcher_add_application_abi(${PROJECT_NAME} EMBED_RESIDENT)
+	ch_launcher_add_resident(nes_resident INSTALLABLE
+		PROFILE "${launcher_profile}" VIDEO "${launcher_video}" HID ON FLASH_KIB 2048)
+	ch_launcher_embed_resident(${PROJECT_NAME} nes_resident)
+else()
+	ch_launcher_add_application_abi(${PROJECT_NAME})
+endif()
+# The built-in LED shows the SD card and flash erase/program work
+# (src/activity_led.c); XIP reads do not touch it.
+target_link_options(${PROJECT_NAME} PRIVATE
+	-Wl,--wrap=disk_initialize -Wl,--wrap=disk_read -Wl,--wrap=disk_write -Wl,--wrap=disk_ioctl
+	-Wl,--wrap=flash_range_erase -Wl,--wrap=flash_range_program)
 
 IF(NOT I2S)
     target_compile_definitions(${PROJECT_NAME} PRIVATE AUDIO_PWM)
@@ -249,4 +274,6 @@ ELSE()
 ENDIF()
 
 set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${BUILD_NAME}-${PICO_PROGRAM_VERSION_STRING}")
+# create map/bin/hex file etc. (after the embedded Resident)
+pico_add_extra_outputs(${PROJECT_NAME})
 

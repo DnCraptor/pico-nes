@@ -76,6 +76,9 @@ void draw_window(const char title[81], uint32_t x, uint32_t y, uint32_t width, u
 
 void clrScr(uint8_t color);
 
+/* After a clk_sys change (the Clocks menu): the video PIO dividers */
+void adjust_clk(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -894,3 +894,8 @@ void graphics_set_mode(const enum graphics_mode_t mode) {
     graphics_mode = mode;
     clrScr(0);
 }
+
+void __not_in_flash_func(adjust_clk)(void) {
+    if (SM_video >= 0)
+        pio_sm_set_clkdiv(PIO_VIDEO, SM_video, clock_get_hz(clk_sys) / (2 * v_mode.CLK_SPD));
+}

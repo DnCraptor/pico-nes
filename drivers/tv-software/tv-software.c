@@ -1289,3 +1289,9 @@ void graphics_set_tv(bool pal, bool color, bool shift_lines, bool shift_half_fra
     tv_user_color_index = color ? 1.0f : 0.0f;
     tv_out_mode.color_index = TEXTMODE_DEFAULT == tv_out_mode.mode_bpp ? 0.0f : tv_user_color_index;
 }
+
+void __not_in_flash_func(adjust_clk)(void) {
+    if (SM_video == -1) return;
+    const double color_freq = tv_out_mode.c_freq == _3579545 ? 3.579545e6 : 4.43361875e6;
+    pio_sm_set_clkdiv(PIO_VIDEO, SM_video, (float)(clock_get_hz(clk_sys) / (color_freq * 4)));
+}

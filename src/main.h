@@ -30,4 +30,11 @@ typedef struct __attribute__((__packed__)) {
     uint8_t nes_timing; // 0 - auto (ROM header), 1 - NTSC, 2 - PAL, 3 - Dendy
     uint8_t tv_shift_lines;      // TV-SOFT: 0 - NO, 1 - YES
     uint8_t tv_shift_half_frame; // TV-SOFT: 0 - NO, 1 - YES
+    // version 5: the murmHandheld standard
+    uint8_t demo_duration; // 15 s .. 10 min
+    uint8_t demo_name;     // Demo name OSD
+    uint8_t demo_timer;    // Demo timer OSD
+    uint8_t custom_base;   // CUSTOM palette: the palette it turns
+    uint16_t custom_hue;   // CUSTOM palette: 0..359 degrees
+    uint8_t custom_sat;    // CUSTOM palette: 50..150 %
 } SETTINGS;
