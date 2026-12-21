@@ -194,7 +194,13 @@ endif ()
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE
         PICO_PROGRAM_VERSION_STRING="${PICO_PROGRAM_VERSION_STRING}"
+        # Out of heap is an error to show (Common's tools check it), not a hang
+        PICO_MALLOC_PANIC=0
 )
+if (PICO_PLATFORM STREQUAL "rp2040")
+	# src/main.cpp: new/delete serve the browser from SCREEN (RP2040 RAM)
+	target_compile_definitions(${PROJECT_NAME} PRIVATE PICO_CXX_DISABLE_ALLOCATION_OVERRIDES=1)
+endif()
 
 # Common (the pico-launcher submodule) owns the shared FATFS, SD, keyboard,
 # gamepad (NES, I2C, USB) and USB drivers and the file browser.  The emulator
