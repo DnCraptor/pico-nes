@@ -76,7 +76,13 @@ After a quick save/load, START/UP/DOWN of that gamepad are hidden from the game 
 | Ctrl + Alt + Del | Reboot the device |
 
 ## Saves
-Save states are stored on the SD card in the `NES` directory.
+As in the other murmHandheld emulators, everything of the emulator is in
+`/.config/nes/` on the SD card: save states (`<cartridge>.save`,
+`<cartridge>_<slot>.save`), the settings
+(`<platform>/<video>/emulator.cfg`, with `clocks.cfg`), the game palettes
+and the recordings. States and settings of older versions (`\NES\*.save`,
+`\NES\pico-nes.cfg`) are still read. Game Genie `.cht` files stay next to the
+cartridge.
 The current slot is 0 at start-up: the menu Save/Load items use the slot shown there,
 gamepad quick save/load uses the slot last selected with Ctrl/Alt + Fx or in the menu.
 

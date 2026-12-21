@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <strings.h>
 #include <cmath>
+#include <cctype>
 #include <pico/rand.h>
 
 #include "pico/multicore.h"
@@ -1274,7 +1275,7 @@ static void __no_inline_not_in_flash_func(nes_flash_write_sector)(uint32_t offse
 bool is_start_locked() {
     FIL fd;
     char pathname[256];
-    sprintf(pathname, "%s\\pico-nes.lock", HOME_DIR);
+    snprintf(pathname, sizeof(pathname), CONFIG_DIR "/pico-nes.lock");
     bool res = FR_OK == f_open(&fd, pathname, FA_READ);
     f_close(&fd);
     return res;
@@ -1282,14 +1283,15 @@ bool is_start_locked() {
 
 void unlock_start() {
     char pathname[256];
-    sprintf(pathname, "%s\\pico-nes.lock", HOME_DIR);
+    snprintf(pathname, sizeof(pathname), CONFIG_DIR "/pico-nes.lock");
     f_unlink(pathname);
 }
 
 void lock_start() {
+    config_mkdirs();
     FIL fd;
     char pathname[256];
-    sprintf(pathname, "%s\\pico-nes.lock", HOME_DIR);
+    snprintf(pathname, sizeof(pathname), CONFIG_DIR "/pico-nes.lock");
     FRESULT fr = f_open(&fd, pathname, FA_CREATE_NEW | FA_WRITE);
     if (fr == FR_OK) {
         UINT bw;
@@ -1914,11 +1916,28 @@ static void settings_sanitize() {
     if (save_slot > 8) save_slot = 0;
 }
 
+const char *config_platform_name();
+const char *config_video_name();
+
+/* /.config/nes/<platform>/<video>/emulator.cfg, as the other murmHandheld
+   emulators; up to v3.1.2 \NES\pico-nes.cfg (read once, if there is no new one) */
+static void config_path(char *pathname, size_t size, bool mkdirs) {
+    if (mkdirs) {
+        config_mkdirs();
+        snprintf(pathname, size, CONFIG_DIR "/%s", config_platform_name());
+        f_mkdir(pathname);
+        snprintf(pathname, size, CONFIG_DIR "/%s/%s", config_platform_name(), config_video_name());
+        f_mkdir(pathname);
+    }
+    snprintf(pathname, size, CONFIG_DIR "/%s/%s/emulator.cfg", config_platform_name(), config_video_name());
+}
+
 void load_config() {
     char pathname[256];
-    sprintf(pathname, "%s\\pico-nes.cfg", HOME_DIR);
-    FIL fd;
-    if (f_open(&fd, pathname, FA_READ) == FR_OK) {
+    config_path(pathname, sizeof(pathname), false);
+    static FIL fd;
+    if (f_open(&fd, pathname, FA_READ) == FR_OK ||
+        f_open(&fd, "\\NES\\pico-nes.cfg", FA_READ) == FR_OK) {
         UINT br;
         f_read(&fd, &settings, sizeof(settings), &br);
         f_close(&fd);
@@ -1936,10 +1955,9 @@ void load_config() {
 void save_config() {
     settings_sanitize();
     char pathname[256];
-    sprintf(pathname, "%s\\pico-nes.cfg", HOME_DIR);
-    FIL fd;
+    static FIL fd;
     if (sd_mount() != FR_OK) return;
-    f_mkdir(HOME_DIR);
+    config_path(pathname, sizeof(pathname), true);
     FRESULT fr = f_open(&fd, pathname, FA_CREATE_ALWAYS | FA_WRITE);
     if (fr != FR_OK) return;
     // a game's linked palette is not the palette of the settings
@@ -2134,29 +2152,46 @@ typedef struct __attribute__((__packed__)) {
     menu_visibility_e visibility = MENU_ALWAYS;
 } MenuItem;
 
-static void state_name(char *name, size_t size) {
-    if (save_slot) snprintf(name, size, "%s_%d", rom_filename, save_slot);
-    else snprintf(name, size, "%s", rom_filename);
+/* /.config/nes/<cartridge>.save, <cartridge>_<slot>.save (as the other
+   murmHandheld emulators) */
+static void state_path(char *path, size_t size) {
+    if (save_slot) snprintf(path, size, CONFIG_DIR "/%s_%d.save", rom_name, save_slot);
+    else snprintf(path, size, CONFIG_DIR "/%s.save", rom_name);
+}
+
+/* Up to v3.1.2: \NES\<the cartridge path, _ for other characters>.save */
+static void legacy_state_path(char *path, size_t size) {
+    static char name[256];
+    if (save_slot) snprintf(name, sizeof(name), "%s_%d", rom_filename, save_slot);
+    else snprintf(name, sizeof(name), "%s", rom_filename);
+    int n = snprintf(path, size, "\\NES\\");
+    for (const char *p = name; *p && n + 6 < (int)size; ++p)
+        path[n++] = (isalpha((unsigned char)*p) || isdigit((unsigned char)*p)) ? *p : '_';
+    snprintf(path + n, size - n, ".save");
 }
 
 bool save() {
-    if (!rom_filename) return false;
+    if (!rom_filename || !rom_name[0]) return false;
     /* Finish the movie's metadata before another file is written; the save
        state keeps the movie position. */
     if (replay_mode == REPLAY_RECORD)
         replay_checkpoint();
     const replay_state_t replay_state = replay_make_state();
-    static char name[255]; // static: called on InfoNES' deep stack
-    state_name(name, sizeof(name));
-    return save_state(name, &replay_state, sizeof(replay_state));
+    static char path[300]; // static: called on InfoNES' deep stack
+    state_path(path, sizeof(path));
+    config_mkdirs();
+    return save_state(path, &replay_state, sizeof(replay_state));
 }
 
 bool load() {
-    if (!rom_filename) return false;
+    if (!rom_filename || !rom_name[0]) return false;
     replay_state_t replay_state = {};
-    static char name[255]; // static: called on InfoNES' deep stack
-    state_name(name, sizeof(name));
-    if (!load_state(name, &replay_state, sizeof(replay_state))) return false;
+    static char path[300]; // static: called on InfoNES' deep stack
+    state_path(path, sizeof(path));
+    if (!load_state(path, &replay_state, sizeof(replay_state))) {
+        legacy_state_path(path, sizeof(path)); // a state of an older version
+        if (!load_state(path, &replay_state, sizeof(replay_state))) return false;
+    }
     replay_restore_state(replay_state); // the movie is cut at the state ("cancelled future")
     return true;
 }
@@ -2202,7 +2237,7 @@ static uint8_t clock_index(const T (&values)[N], int value, uint8_t fallback = 0
     return fallback;
 }
 
-static const char *config_platform_name() {
+const char *config_platform_name() {
 #if PICO_RP2350
     return "rp2350";
 #else
@@ -2210,7 +2245,7 @@ static const char *config_platform_name() {
 #endif
 }
 
-static const char *config_video_name() {
+const char *config_video_name() {
 #if defined(TFT)
     return "TFT";
 #elif defined(SOFTTV)

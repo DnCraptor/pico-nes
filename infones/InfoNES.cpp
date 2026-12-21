@@ -1838,21 +1838,11 @@ extern BYTE Map4_IRQ_Present;
 extern BYTE Map4_IRQ_Present_Vbl;
 void Map4_Set_PPU_Banks();
 #include "ff.h"
-/* The state file of a cartridge: \NES\<path with _ for other characters>.save
-   (the FATFS volume is mounted by pico-launcher Common) */
-static void state_path(char *pathname, size_t size, const char *rom_filename)
-{
-    int n = snprintf(pathname, size, "\\NES\\");
-    for (const char *p = rom_filename; *p && n + 6 < (int)size; ++p)
-        pathname[n++] = (isalpha((unsigned char)*p) || isdigit((unsigned char)*p)) ? *p : '_';
-    snprintf(pathname + n, size - n, ".save");
-}
+/* The state file: the path is the emulator's (/.config/nes/...) */
 static FIL state_fd; // one file object for saving and loading
 /* extra: the emulator's trailer (the movie position), after the state */
-bool save_state(const char * rom_filename, const void *extra, size_t extra_size)
+bool save_state(const char * pathname, const void *extra, size_t extra_size)
 {
-    static char pathname[300]; // static: called on the emulator's deep stack
-    state_path(pathname, sizeof(pathname), rom_filename);
     FIL &fd = state_fd;
     if (f_open(&fd, pathname, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
         return false;
@@ -1965,10 +1955,8 @@ bool save_state(const char * rom_filename, const void *extra, size_t extra_size)
 }
 
 /* extra: filled from the trailer if the file has one (zeroed otherwise) */
-bool load_state(const char * rom_filename, void *extra, size_t extra_size)
+bool load_state(const char * pathname, void *extra, size_t extra_size)
 {
-    static char pathname[300]; // static: called on the emulator's deep stack
-    state_path(pathname, sizeof(pathname), rom_filename);
     FIL &fd = state_fd;
     if (f_open(&fd, pathname, FA_READ) != FR_OK)
         return false; // no state: the running game is left as it is
