@@ -2894,6 +2894,10 @@ int menu(bool opened_by_hotkey) {
                 case HARD_RESET:
                     snprintf(result, TEXTMODE_COLS, "%s", return_to_launcher ? "Return to launcher" : item->text);
                     break;
+                case CLOCKS: // as in pico-gameboy; padded: drawn over the previous line
+                    snprintf(result, TEXTMODE_COLS, "Clocks: %u MHz, flash %lu MHz  ", (unsigned)clocks_now.cpu,
+                             (unsigned long)((clocks_flash_hz() + MHZ / 2) / MHZ));
+                    break;
                 default:
                     snprintf(result, TEXTMODE_COLS, "%s", item->text);
             }
@@ -3225,8 +3229,11 @@ int main() {
         snprintf(fb_location.directory, sizeof(fb_location.directory), "%s", rom_dir);
         snprintf(fb_location.filename, sizeof(fb_location.filename), "%s", rom_name);
     }
-    bool start_from_game = game_loaded && !is_start_locked() &&
-                           parseROM(reinterpret_cast<const uint8_t *>(rom));
+    /* The launcher asks for the menu (Return to launcher removed /.firmware,
+       and the Resident hands an ABI firmware its own menu): the browser, not
+       the cartridge in flash. */
+    bool start_from_game = game_loaded && launcher_owner.command != CH_HANDOFF_OWNER_MENU_READY &&
+                           !is_start_locked() && parseROM(reinterpret_cast<const uint8_t *>(rom));
     lock_start();
     while (true) {
         start_from_game = InfoNES_Main(start_from_game) && !nes_video_failed;
