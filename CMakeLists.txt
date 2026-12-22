@@ -208,6 +208,13 @@ endif()
 if (NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/launcher/src/resident_keyboard.h")
 	message(FATAL_ERROR "Initialize/update the pico-launcher submodule (git submodule update --init launcher)")
 endif()
+# LAUNCHER_FOLLOW_MAIN (ON): configure checks out the current pico-launcher
+# main in launcher/; OFF: the commit recorded here (releases, edits in launcher/).
+include("${CMAKE_CURRENT_SOURCE_DIR}/launcher/cmake/LauncherFollowMain.cmake" OPTIONAL
+        RESULT_VARIABLE launcher_follow_main)
+if (launcher_follow_main) # an older launcher revision has no such module
+	ch_launcher_follow_main("${CMAKE_CURRENT_SOURCE_DIR}/launcher")
+endif()
 add_subdirectory(launcher EXCLUDE_FROM_ALL)
 string(REGEX MATCH "^[^-]+" launcher_profile "${BUILD_NAME}")
 ch_launcher_add_common(nes_common PROFILE "${launcher_profile}" HID ON)

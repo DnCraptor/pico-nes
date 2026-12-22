@@ -26,11 +26,17 @@ Gamate and Supervision emulators. Initialize it before building:
 git submodule update --init launcher
 ```
 
+Configure then checks out the current pico-launcher `main` in `launcher/`
+(CMake option `LAUNCHER_FOLLOW_MAIN`, ON by default), so a launcher change
+needs no new submodule revision here. Without network or with local changes
+in `launcher/` the build uses what is checked out; `-DLAUNCHER_FOLLOW_MAIN=OFF`
+builds the recorded revision (release builds).
+
 A `.uf2` chosen in the browser is handed over to the launcher's Resident when
-the launcher started this firmware. Single-video RP2350 builds (VGA, TV,
-TV-SOFT, TFT) carry a matching Resident and install it once when started
-directly (BOOTSEL); the VGA-HDMI build finds its output at power-on, so the
-launcher is installed from its own release there.
+the launcher started this firmware. Single-video builds for RP2040 and
+RP2350 (VGA, TV, TV-SOFT, TFT) carry a matching Resident and install it once
+when started directly (BOOTSEL); the VGA-HDMI build finds its output at
+power-on, so the launcher is installed from its own release there.
 
 # Controls
 

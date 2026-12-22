@@ -1,3 +1,4 @@
 [submodule "launcher"]
 	path = launcher
 	url = https://github.com/DnCraptor/pico-launcher.git
+	branch = main
