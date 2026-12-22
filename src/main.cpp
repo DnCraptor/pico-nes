@@ -3157,6 +3157,12 @@ int main() {
     strcpy(rom_dir, "\\NES");
     strcpy(demo_dir, "\\NES");
     strcpy(fb_location.directory, "\\NES");
+    /* The Resident's menu request, before take_owner() clears it: an older
+       Resident, or a firmware it does not hand ownership to, gets the
+       legacy MENU_READY, which take_owner() discards. */
+    const uint32_t launcher_request = ch_handoff_pending();
+    const bool launcher_menu_request = launcher_request == CH_HANDOFF_MENU_READY ||
+                                       launcher_request == CH_HANDOFF_OWNER_MENU_READY;
     launcher_owner = ch_launcher_take_owner((uint32_t)(uintptr_t)&__flash_binary_start);
 #if CH_EMBEDDED_RESIDENT
     nes_install_resident();
@@ -3232,7 +3238,7 @@ int main() {
     /* The launcher asks for the menu (Return to launcher removed /.firmware,
        and the Resident hands an ABI firmware its own menu): the browser, not
        the cartridge in flash. */
-    bool start_from_game = game_loaded && launcher_owner.command != CH_HANDOFF_OWNER_MENU_READY &&
+    bool start_from_game = game_loaded && !launcher_menu_request &&
                            !is_start_locked() && parseROM(reinterpret_cast<const uint8_t *>(rom));
     lock_start();
     while (true) {
