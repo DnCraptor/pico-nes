@@ -250,12 +250,12 @@ ELSE()
     set(launcher_video VGA)
 ENDIF()
 
-# The launcher's application ABI; the normal P2 UF2 of a single-video build
-# contains a board/video-matched, independently linked Resident (2 MiB is the
-# minimum flash capacity for the packed image).
+# The launcher's application ABI; the normal UF2 of a single-video build
+# (RP2040 and RP2350) contains a board/video-matched, independently linked
+# Resident (2 MiB is the minimum flash capacity for the packed image).
 if (m1p2launcher AND NOT PICO_PLATFORM STREQUAL "rp2040")
 	ch_launcher_add_application_abi(${PROJECT_NAME} LINKER_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/memmap.ld")
-elseif (PICO_PLATFORM MATCHES "^rp2350(-arm-s)?$" AND launcher_video)
+elseif (PICO_PLATFORM MATCHES "^(rp2040|rp2350(-arm-s)?)$" AND launcher_video)
 	ch_launcher_add_application_abi(${PROJECT_NAME} EMBED_RESIDENT)
 	ch_launcher_add_resident(nes_resident INSTALLABLE
 		PROFILE "${launcher_profile}" VIDEO "${launcher_video}" HID ON FLASH_KIB 2048)
