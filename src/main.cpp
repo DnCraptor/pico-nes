@@ -153,7 +153,7 @@ enum menu_type_e {
 struct semaphore vga_start_semaphore;
 // set by the render core once text/graphics buffers are attached to the video driver
 static volatile bool render_ready = false;
-uint8_t SCREEN[NES_DISP_HEIGHT][NES_DISP_WIDTH]; // 61440 bytes
+alignas(8) uint8_t SCREEN[NES_DISP_HEIGHT][NES_DISP_WIDTH]; // 61440 bytes
 uint16_t linebuffer[256];
 
 SETTINGS settings = {
@@ -1688,7 +1688,10 @@ static bool browser_f10_menu = false;
 static volatile bool browser_arena_on = false;
 static uint8_t *browser_arena_next = nullptr;
 static unsigned browser_arena_live = 0;
-#define BROWSER_ARENA_BEGIN (&SCREEN[0][0] + 8192)
+/* 8-byte aligned: SCREEN is a byte array (it was at ...4fe), and Cortex-M0+
+   faults on a misaligned word access (core 0 stopped, and with it the
+   TV-SOFT signal of its timer) */
+#define BROWSER_ARENA_BEGIN ((uint8_t *)(((uintptr_t)&SCREEN[0][0] + 8192u + 7u) & ~(uintptr_t)7u))
 #define BROWSER_ARENA_END (&SCREEN[0][0] + sizeof(SCREEN))
 
 static void *browser_arena_alloc(size_t n) {
