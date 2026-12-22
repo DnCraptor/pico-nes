@@ -462,6 +462,11 @@ void graphics_set_palette(uint8_t i, uint32_t color888) {
 
 
 //основная функция заполнения буферов видеоданных
+/* the samples of each NES pixel in the line, see GRAPHICSMODE_DEFAULT */
+#define NES_RUN_MAX 256
+static uint8_t nes_run[NES_RUN_MAX];
+static int nes_run_key = -1, nes_run_lead = 0, nes_run_count = 0, nes_run_pixels = 0;
+
 static bool __time_critical_func(video_timer_callbackTV)(repeating_timer_t* rt) {
     static uint dma_inx_out = 0;
     static uint lines_buf_inx = 0;
@@ -1058,38 +1063,64 @@ static bool __time_critical_func(video_timer_callbackTV)(repeating_timer_t* rt) 
                             // NES (NTSC):  21.477272/4 = 5.3693 MHz vs 14.3182 MHz -> 2.67 samples/pixel.
                             // 256 pixels then take ~48 us of the ~52 us active line, as on a real TV.
                             const int di_nes = (tv_out_mode.c_freq == _4433619) ? 77 : 96;
-                            // divided only when the mode changes: the divider call is in the flash
-                            static int nes_samples_key = -1, nes_samples_cached = 0;
-                            const int key = graphics_buffer.width << 8 | di_nes;
-                            if (key != nes_samples_key) {
-                                nes_samples_cached = (graphics_buffer.width * 0x100 + di_nes - 1) / di_nes;
-                                nes_samples_key = key;
+                            /* Every line maps the pixels to the samples the same way (the
+                               accumulator starts at 0x100), so the samples of each pixel
+                               are counted once per mode, here, and a line is written a
+                               pixel at a time: 16 cycles a sample did not fit the PAL line
+                               (851 samples) at 378 MHz, the lines came late and the picture
+                               jittered from the middle down. */
+                            int width = graphics_buffer.width;
+                            if (width > NES_RUN_MAX) width = NES_RUN_MAX;
+                            const int key = width << 8 | di_nes | video_mode.img_W << 16;
+                            if (key != nes_run_key) {
+                                const int samples = (width * 0x100 + di_nes - 1) / di_nes;
+                                nes_run_lead = ((video_mode.img_W - samples) / 2) & ~3; // keep subcarrier phase
+                                if (nes_run_lead < 0) nes_run_lead = 0;
+                                int count = samples;
+                                // a pixel writes 4 samples, the next one overwrites the extra ones
+                                if (nes_run_lead + count + 3 > video_mode.img_W) count = video_mode.img_W - nes_run_lead - 3;
+                                if (count < 0) count = 0;
+                                nes_run_count = count;
+                                fast_memset(nes_run, 0, NES_RUN_MAX);
+                                int x = 0, acc = 0x100;
+                                for (int i = 0; i < count; i++) { // as the per-sample loop did
+                                    nes_run[x < width ? x : width - 1]++;
+                                    acc -= di_nes;
+                                    if (acc <= 0) {
+                                        x++;
+                                        acc += 0x100;
+                                    }
+                                }
+                                int pixels = width; // only the pixels with samples: one writes 4
+                                while (pixels > 0 && !nes_run[pixels - 1]) pixels--;
+                                nes_run_pixels = pixels;
+                                nes_run_key = key;
                             }
-                            const int nes_samples = nes_samples_cached;
-                            int lead = ((video_mode.img_W - nes_samples) / 2) & ~3; // keep subcarrier phase
-                            if (lead < 0) lead = 0;
-                            int count = nes_samples;
-                            if (lead + count > video_mode.img_W) count = video_mode.img_W - lead;
+                            const int lead = nes_run_lead;
+                            const int count = nes_run_count;
 
                             fast_memset(output_buffer8, video_mode.LVL_BLACK_TMPL, lead);
                             output_buffer8 += lead;
 
-                            uint8_t color = *input_buffer8++;
-                            uint32_t cout32 = conv_color[li][color];
-                            uint8_t* c_4 = (uint8_t *)&cout32;
-
-                            int x = 0;
-                            for (int i = 0; i < count; i++) {
-                                *output_buffer8++ = c_4[i % 4];
-                                next_ibuf -= di_nes;
-                                if (next_ibuf <= 0) {
-                                    if (++x < graphics_buffer.width) {
-                                        color = *input_buffer8++;
-                                    }
-                                    cout32 = conv_color[li][color];
-                                    next_ibuf += 0x100;
-                                }
+                            const uint32_t* const conv = conv_color[li];
+                            const int pixels = nes_run_pixels;
+                            uint8_t* out = output_buffer8;
+                            unsigned phase = 0; // (sample index & 3) * 8
+                            for (int x = 0; x < pixels; x++) {
+                                uint32_t w = conv[input_buffer8[x]];
+                                w = (w >> phase) | (w << ((32u - phase) & 31u)); // byte (i & 3) first
+                                out[0] = (uint8_t)w;
+                                w = (w >> 8) | (w << 24);
+                                out[1] = (uint8_t)w;
+                                w = (w >> 8) | (w << 24);
+                                out[2] = (uint8_t)w;
+                                w = (w >> 8) | (w << 24);
+                                out[3] = (uint8_t)w;
+                                const unsigned n = nes_run[x];
+                                out += n;
+                                phase = (phase + n * 8u) & 31u;
                             }
+                            output_buffer8 += count;
                             fast_memset(output_buffer8, video_mode.LVL_BLACK_TMPL, video_mode.img_W - lead - count);
                         }
                         break;
