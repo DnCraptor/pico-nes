@@ -109,6 +109,7 @@ DWORD CHRRAM_Ext_Pages = 0;
  * memory for it the game runs with the 8 KB in PPURAM as before. */
 static void InfoNES_SetupChrRam()
 {
+  static BYTE *heap = nullptr;
   static DWORD allocated = 0;
   CHRRAM_Ext_Pages = 0;
   DWORD size = 0;
@@ -116,11 +117,21 @@ static void InfoNES_SetupChrRam()
     size = 64u << (NesHeader.byReserve[3] & 0x0f);
   if (size <= 0x2000 || size > 0x80000)
     return;
-  if (size > allocated)
+  if (size <= DRAM_SIZE && MapperNo != 235)
   {
-    free(CHRRAM_Ext);
-    CHRRAM_Ext = (BYTE *)malloc(size);
-    allocated = CHRRAM_Ext ? size : 0;
+    // DRAM is mapper 235's alone; others leave it free. The RP2040 heap
+    // has no 32 KB (Full Quiet: MMC3 with 32 KB CHR-RAM).
+    CHRRAM_Ext = DRAM;
+  }
+  else
+  {
+    if (size > allocated)
+    {
+      free(heap);
+      heap = (BYTE *)malloc(size);
+      allocated = heap ? size : 0;
+    }
+    CHRRAM_Ext = heap;
   }
   if (!CHRRAM_Ext)
     return;

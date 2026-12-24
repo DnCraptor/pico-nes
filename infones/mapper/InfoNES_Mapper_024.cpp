@@ -61,9 +61,9 @@ void Map24_Write( WORD wAddr, BYTE byData )
   switch ( wAddr )
   {
     case 0x8000:
-      /* Set ROM Banks */
-      ROMBANK0 = ROMPAGE( ( byData + 0 ) % ( NesHeader.byRomSize << 1) );
-      ROMBANK1 = ROMPAGE( ( byData + 1 ) % ( NesHeader.byRomSize << 1) );
+      /* Set ROM Banks: $8000 selects a 16 KB bank (two 8 KB pages), as in Map26 */
+      ROMBANK0 = ROMPAGE( ( byData * 2 + 0 ) % ( NesHeader.byRomSize << 1) );
+      ROMBANK1 = ROMPAGE( ( byData * 2 + 1 ) % ( NesHeader.byRomSize << 1) );
       break;
 
     case 0xb003:
