@@ -153,8 +153,9 @@ erased/programmed; reads through XIP leave it off.
 - [ ] RP2040 builds: little RAM left (m1p1 TV-SOFT MinSizeRel: ~99 %, gcc
   13.2), the -O3 builds (Release) do not fit. A smaller CHR/mapper RAM
   layout (DRAM 40 KB, ChrBuf 32 KB) would give room.
-- [ ] m1p1 VGA-HDMI-I2S 315 (UAT, "ultimate" board): under HDMI the screen
-  blinks (signal on/off). The HDMI PIO runs at 252 MHz from the 378 MHz
+- [ ] m1p1 VGA-HDMI-I2S 315 (UAT, "ultimate" board: the M1 pinout with a
+  shift register driving real AY-3-8910 chips (HW AY) in place of I2S, not
+  in use there): under HDMI the screen blinks (signal on/off). The HDMI PIO runs at 252 MHz from the 378 MHz
   system clock (fractional divider 1.5); cause not found yet.
 - [ ] m1p1 VGA-HDMI-I2S 315 (UAT): under VGA Full Quiet and Akumajou Densetsu
   (Castlevania III, mapper 24, VRC6) do not start. What the loader shows is
