@@ -158,9 +158,11 @@ erased/programmed; reads through XIP leave it off.
   in use there): under HDMI the screen blinks (signal on/off). The HDMI PIO runs at 252 MHz from the 378 MHz
   system clock (fractional divider 1.5); cause not found yet.
 - [ ] m1p1 VGA-HDMI-I2S 315 (UAT): under VGA Full Quiet and Akumajou Densetsu
-  (Castlevania III, mapper 24, VRC6) do not start. What the loader shows is
-  not known yet; the ROM check now takes the full mapper number (it read only
-  the low nibble of byte 6).
+  did not start. Fixed, not yet confirmed on the board: Map24 (VRC6) selected
+  8 KB instead of 16 KB banks at $8000 (Akumajou Densetsu: blank screen);
+  Full Quiet (MMC3, NES 2.0, 32 KB CHR-RAM) got its CHR-RAM from the heap,
+  which has no 32 KB on RP2040, now from DRAM. Both reach the game in the
+  emulator core run on a PC.
 
 # Contributors
 ![GitHub Contributors Image](https://contrib.rocks/image?repo=xrip/pico-nes)
