@@ -643,7 +643,10 @@ inline bool checkNESMagic(const uint8_t* data) {
     bool ok = false;
     int nIdx;
     if (memcmp(data, "NES\x1a", 4) == 0) {
-        uint8_t MapperNo = *(data + 6) >> 4;
+        // The full mapper number as InfoNES_Reset() takes it, not only the low nibble
+        NesHeader_tag header;
+        memcpy(&header, data, sizeof header);
+        const int MapperNo = InfoNES_HeaderMapper(&header);
         for (nIdx = 0; MapperTable[nIdx].nMapperNo != -1; ++nIdx) {
             if (MapperTable[nIdx].nMapperNo == MapperNo) {
                 ok = true;

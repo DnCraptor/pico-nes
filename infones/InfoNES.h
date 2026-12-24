@@ -333,6 +333,9 @@ void InfoNES_Fin();
 /* Load a cassette */
 int InfoNES_Load(const char *pszFileName);
 
+/* Mapper number of a .nes header (iNES, NES 2.0, "DiskDude!" headers) */
+WORD InfoNES_HeaderMapper(const struct NesHeader_tag *pHeader);
+
 /* Reset InfoNES */
 int InfoNES_Reset();
 

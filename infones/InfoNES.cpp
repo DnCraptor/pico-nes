@@ -448,6 +448,36 @@ void InfoNES_Fin()
 
 /*===================================================================*/
 /*                                                                   */
+/*      InfoNES_HeaderMapper() : Mapper number of a .nes header      */
+/*                                                                   */
+/*===================================================================*/
+WORD InfoNES_HeaderMapper(const struct NesHeader_tag *pHeader)
+{
+  WORD wMapper = pHeader->byInfo1 >> 4;
+
+  if ((pHeader->byInfo2 & 0x0c) == 0x08)
+  {
+    // NES 2.0 header: bytes 8-15 are valid, mapper bits 8-11 in byte 8
+    wMapper |= (pHeader->byInfo2 & 0xf0) | ((pHeader->byReserve[0] & 0x0f) << 8);
+  }
+  else
+  {
+    // Check bit counts of Mapper No. (iNES: garbage in bytes 12-15 means a "DiskDude!" header)
+    int nIdx;
+    for (nIdx = 4; nIdx < 8 && pHeader->byReserve[nIdx] == 0; ++nIdx)
+      ;
+
+    if (nIdx == 8)
+    {
+      // Mapper Number is 8bits
+      wMapper |= (pHeader->byInfo2 & 0xf0);
+    }
+  }
+  return wMapper;
+}
+
+/*===================================================================*/
+/*                                                                   */
 /*                  InfoNES_Load() : Load a cassette                 */
 /*                                                                   */
 /*===================================================================*/
@@ -510,25 +540,7 @@ int InfoNES_Reset()
   /*-------------------------------------------------------------------*/
 
   // Get Mapper Number
-  MapperNo = NesHeader.byInfo1 >> 4;
-
-  if ((NesHeader.byInfo2 & 0x0c) == 0x08)
-  {
-    // NES 2.0 header: bytes 8-15 are valid, mapper bits 8-11 in byte 8
-    MapperNo |= (NesHeader.byInfo2 & 0xf0) | ((NesHeader.byReserve[0] & 0x0f) << 8);
-  }
-  else
-  {
-    // Check bit counts of Mapper No. (iNES: garbage in bytes 12-15 means a "DiskDude!" header)
-    for (nIdx = 4; nIdx < 8 && NesHeader.byReserve[nIdx] == 0; ++nIdx)
-      ;
-
-    if (nIdx == 8)
-    {
-      // Mapper Number is 8bits
-      MapperNo |= (NesHeader.byInfo2 & 0xf0);
-    }
-  }
+  MapperNo = InfoNES_HeaderMapper(&NesHeader);
 
   // Get information on the ROM
   ROM_Mirroring = NesHeader.byInfo1 & 1;
