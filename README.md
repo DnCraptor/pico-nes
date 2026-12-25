@@ -32,11 +32,23 @@ needs no new submodule revision here. Without network or with local changes
 in `launcher/` the build uses what is checked out; `-DLAUNCHER_FOLLOW_MAIN=OFF`
 builds the recorded revision (release builds).
 
-A `.uf2` chosen in the browser is handed over to the launcher's Resident when
-the launcher started this firmware. Single-video builds for RP2040 and
-RP2350 (VGA, TV, TV-SOFT, TFT) carry a matching Resident and install it once
-when started directly (BOOTSEL); the VGA-HDMI build finds its output at
-power-on, so the launcher is installed from its own release there.
+A `.uf2` chosen in the browser is flashed by the launcher. When the launcher
+started this firmware, it gets control at once. Otherwise (NES flashed by
+BOOTSEL) the copy of the launcher inside this firmware is used: every build
+for RP2040 and RP2350 carries one for its board and video, VGA-HDMI too. It
+stays in the lower flash; only when a `.uf2` is chosen is it copied to the top
+256 KB, where it flashes the `.uf2`. Starting NES writes nothing there.
+
+What is already in the top flash is found first:
+
+| Top flash | What happens |
+| --- | --- |
+| empty | the launcher is copied |
+| the launcher | it is updated if it differs |
+| Murmulator OS / MOS2 | it is kept; run the `.uf2` from the OS or by BOOTSEL |
+| something else | NES asks; without a "Yes" nothing is written |
+
+The `m1p2launcher` build carries no launcher: it is made to be started by one.
 
 # Controls
 

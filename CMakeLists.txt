@@ -233,8 +233,12 @@ IF(TFT)
         set(launcher_video TFT-ST7789)
     ENDIF()
 ELSEIF(HDMI)
-    # VGA or HDMI, found at power-on: no embedded Resident (its video is
-    # fixed); the launcher is installed from its own release.
+    # VGA or HDMI, found at power-on, by the embedded Resident too
+    if (PICO_BOARD MATCHES "rp2350pizero|olimex-pico-pc")
+        set(launcher_video HDMI) # these boards have no VGA
+    else()
+        set(launcher_video VGA-HDMI)
+    endif()
     target_link_libraries(${PROJECT_NAME} PRIVATE vga-nextgen)
     target_link_libraries(${PROJECT_NAME} PRIVATE hdmi)
     target_compile_definitions(${PROJECT_NAME} PRIVATE VGA)
@@ -257,7 +261,7 @@ ELSE()
     set(launcher_video VGA)
 ENDIF()
 
-# The launcher's application ABI; the normal UF2 of a single-video build
+# The launcher's application ABI; the normal UF2
 # (RP2040 and RP2350) contains a board/video-matched, independently linked
 # Resident (2 MiB is the minimum flash capacity for the packed image).
 if (m1p2launcher AND NOT PICO_PLATFORM STREQUAL "rp2040")

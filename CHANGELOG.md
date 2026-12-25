@@ -1,3 +1,10 @@
+# v3.1.8 (318)
+- The launcher is no longer written to the top flash when NES starts: it stays inside the firmware and is copied there only to flash another `.uf2`
+- The top flash is checked first: Murmulator OS / MOS2 is kept, unknown data is overwritten only after a "Yes"
+- VGA-HDMI builds carry the launcher too
+- ROMs in flash no longer reach the sector below the launcher (the last 260 KB are reserved, not 256)
+
+
 # v3.1.2 (312)
 - Quick save / load from gamepads (both ports and USB XInput): START + DOWN saves, START + UP loads (current slot)
 - Ctrl + F1..F8 / Alt + F1..F8 now save / load once per key press (no repeated saves while held or when Ctrl / Alt is released first)
