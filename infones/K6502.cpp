@@ -1389,6 +1389,13 @@ void __not_in_flash_func(K6502_Step)(int wClocks)
   step(wClocks);
 }
 
+/* Continue the current K6502_Step(): no interrupt check, so splitting a step
+ * does not change what the CPU executes. */
+void __not_in_flash_func(K6502_StepMore)(int wClocks)
+{
+  step(wClocks);
+}
+
 // Addressing Op.
 // Data
 // Absolute,X

@@ -55,6 +55,7 @@ void K6502_Init();
 void K6502_Reset();
 void K6502_Set_Int_Wiring(BYTE byNMI_Wiring, BYTE byIRQ_Wiring);
 void K6502_Step(int wClocks);
+void K6502_StepMore(int wClocks);
 
 // I/O Operation (User definition)
 static inline BYTE K6502_Read(WORD wAddr);

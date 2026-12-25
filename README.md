@@ -163,6 +163,9 @@ erased/programmed; reads through XIP leave it off.
   Full Quiet (MMC3, NES 2.0, 32 KB CHR-RAM) got its CHR-RAM from the heap,
   which has no 32 KB on RP2040, now from DRAM. Both reach the game in the
   emulator core run on a PC.
+- [ ] m1p2 VGA-HDMI-I2S 317 (UAT): two one-line stripes in Full Quiet. Fixed,
+  not yet confirmed on the board: a line was rendered after all of its CPU
+  clocks, with the CHR bank the MMC3 IRQ handler sets for the next line.
 
 # Contributors
 ![GitHub Contributors Image](https://contrib.rocks/image?repo=xrip/pico-nes)

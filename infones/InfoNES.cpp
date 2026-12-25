@@ -765,6 +765,28 @@ bool InfoNES_Main(bool skip_fb)
   return skip_fb;
 }
 
+/* CPU clocks of a scanline executed after the line is rendered */
+#define STEP_AFTER_DRAW 8
+
+/*===================================================================*/
+/*                                                                   */
+/*              InfoNES_RenderLine() : Render a scanline             */
+/*                                                                   */
+/*===================================================================*/
+static void __not_in_flash_func(InfoNES_RenderLine)()
+{
+  PPU_Scr_H_Byte = PPU_Addr & 31;
+  PPU_NameTableBank = NAME_TABLE0 + ((PPU_Addr >> 10) & 3);
+
+  if (PPU_Scanline >= 4 && PPU_Scanline < 240 - 4)
+  {
+    InfoNES_PreDrawLine(PPU_Scanline);
+    InfoNES_DrawLine();
+    InfoNES_PostDrawLine(PPU_Scanline);
+  }
+  // todo: 描画しないラインにもスプライトオーバーレジスタとかは反映する必要がある
+}
+
 /*===================================================================*/
 /*                                                                   */
 /*              InfoNES_Cycle() : The loop of emulation              */
@@ -784,15 +806,30 @@ bool __not_in_flash_func(InfoNES_Cycle)()
   // Emulation loop
   for (;;)
   {
+    /* The PPU fetches the last tile of a line ~8 CPU clocks before the point
+     * where an IRQ handler started by the previous line's H-Sync has used up
+     * a whole line. Writes in these last clocks (MMC3 CHR banks, scroll) are
+     * meant for the next line, so the line is rendered before them. */
+    const bool bDraw = FrameCnt == 0 && PPU_ScanTable[PPU_Scanline] == SCAN_ON_SCREEN;
+    const int nDrawStep = STEP_PER_SCANLINE - STEP_AFTER_DRAW;
+
     // Set a flag if a scanning line is a hit in the sprite #0
     if (SpriteJustHit == PPU_Scanline &&
         PPU_ScanTable[PPU_Scanline] == SCAN_ON_SCREEN)
     {
       // # of Steps to execute before sprite #0 hit
       int nStep = SPRRAM[SPR_X] * STEP_PER_SCANLINE / NES_DISP_WIDTH;
+      const bool bDrawFirst = bDraw && nStep > nDrawStep;
 
       // Execute instructions
-      K6502_Step(nStep);
+      if (bDrawFirst)
+      {
+        K6502_Step(nDrawStep);
+        InfoNES_RenderLine();
+        K6502_StepMore(nStep - nDrawStep);
+      }
+      else
+        K6502_Step(nStep);
 
       // Set a sprite hit flag
       if ((PPU_R1 & R1_SHOW_SP) && (PPU_R1 & R1_SHOW_SCR))
@@ -803,7 +840,21 @@ bool __not_in_flash_func(InfoNES_Cycle)()
         NMI_REQ;
 
       // Execute instructions
-      K6502_Step(STEP_PER_SCANLINE - nStep);
+      if (bDraw && !bDrawFirst)
+      {
+        K6502_Step(nDrawStep - nStep);
+        InfoNES_RenderLine();
+        K6502_StepMore(STEP_AFTER_DRAW);
+      }
+      else
+        K6502_Step(STEP_PER_SCANLINE - nStep);
+    }
+    else if (bDraw)
+    {
+      // Execute instructions
+      K6502_Step(nDrawStep);
+      InfoNES_RenderLine();
+      K6502_StepMore(STEP_AFTER_DRAW);
     }
     else
     {
@@ -869,25 +920,6 @@ int __not_in_flash_func(InfoNES_HSync)()
   // tmpv -= PPU_Scanline >= 240 ? 0 : PPU_Scanline;
   // PPU_Scr_V_Bit = tmpv & 7;
   // PPU_Scr_V_Byte = (tmpv >> 3) & 31;
-  PPU_Scr_H_Byte = PPU_Addr & 31;
-  PPU_NameTableBank = NAME_TABLE0 + ((PPU_Addr >> 10) & 3);
-
-  /*-------------------------------------------------------------------*/
-  /*  Render a scanline                                                */
-  /*-------------------------------------------------------------------*/
-  if (FrameCnt == 0 &&
-      PPU_ScanTable[PPU_Scanline] == SCAN_ON_SCREEN)
-  {
-    if (PPU_Scanline >= 4 && PPU_Scanline < 240 - 4)
-    {
-      InfoNES_PreDrawLine(PPU_Scanline);
-      InfoNES_DrawLine();
-      InfoNES_PostDrawLine(PPU_Scanline);
-    }
-    // todo: 描画しないラインにもスプライトオーバーレジスタとかは反映する必要がある
-  }
-
-
   /*-------------------------------------------------------------------*/
   /*  Set new scroll values                                            */
   /*-------------------------------------------------------------------*/
