@@ -17,6 +17,7 @@
 #include <pico/multicore.h>
 
 #include "st7789.pio.h"
+#include "hardware/clocks.h"
 #include "hardware/dma.h"
 
 #ifndef SCREEN_WIDTH
