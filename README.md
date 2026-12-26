@@ -179,12 +179,13 @@ erased/programmed; reads through XIP leave it off.
   not yet confirmed on the board: a line was rendered after all of its CPU
   clocks, with the CHR bank the MMC3 IRQ handler sets for the next line.
 - [x] Young Indiana Jones Chronicles (UAT, VGA): the playfield under the status
-  bar jumps by one line in some frames. Fixed, confirmed on the board: the VRAM address went to the next line after all CPU clocks of a line, and the
-  MMC3 IRQ handler of the game writes $2006 right there: in some frames just
-  before that point, in others just after it.
-- [ ] Castlevania III (MMC5): crash during the intro. Fixed, not yet confirmed on
-  a board: the IRQ of line 239 came a line late, and the NMI interrupted its
-  handler and returned to it with another PRG bank.
+  bar jumps by one line in some frames. Fixed, confirmed on the board: the VRAM
+  address went to the next line after all CPU clocks of a line, and the MMC3
+  IRQ handler of the game writes $2006 right there: in some frames just before
+  that point, in others just after it.
+- [ ] Castlevania III (MMC5, RP2350 only): crash during the intro. Fixed, not
+  yet confirmed on a board: the IRQ of line 239 came a line late, and the NMI
+  interrupted its handler and returned to it with another PRG bank.
 
 # Contributors
 ![GitHub Contributors Image](https://contrib.rocks/image?repo=xrip/pico-nes)
