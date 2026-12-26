@@ -174,11 +174,11 @@ struct MapperTable_tag MapperTable[] =
            pico-infonesPlus, where they are enabled). */
         {5, Map5_Init},
         {19, Map19_Init},
-        /* UNROM 512: 32 KB of CHR-RAM */
-        {30, Map30_Init},
         /* VRC7: 8 KB CHR-RAM (FM sound not emulated) */
         {85, Map85_Init},
 #endif
+        /* UNROM 512: 32 KB of CHR-RAM, in DRAM */
+        {30, Map30_Init},
         /* ported from frank-nes (QuickNES) */
         {152, Map70_Init}, /* InfoNES Map70 already implements the 152 one-screen bit */
         {154, Map154_Init},
@@ -215,9 +215,7 @@ struct MapperTable_tag MapperTable[] =
 #include "mapper/InfoNES_Mapper_019.cpp"
 #endif
 #include "mapper/InfoNES_Mapper_206.cpp"
-#if !PICO_RP2040
 #include "mapper/InfoNES_Mapper_030.cpp"
-#endif
 #include "mapper/InfoNES_Mapper_154.cpp"
 #include "mapper/InfoNES_Mapper_156.cpp"
 #include "mapper/InfoNES_Mapper_184.cpp"

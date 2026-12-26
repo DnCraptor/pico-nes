@@ -4,8 +4,8 @@
 /*                                                                   */
 /*===================================================================*/
 
-/* 4 x 8 KB of CHR-RAM, selected by bits 5-6 */
-BYTE Map30_Chr_Ram[0x8000];
+/* 4 x 8 KB of CHR-RAM, selected by bits 5-6: CHRRAM_Ext (InfoNES_SetupChrRam) */
+BYTE Map30_Reg;
 BYTE Map30_OneScreen;
 
 /*-------------------------------------------------------------------*/
@@ -50,9 +50,9 @@ void Map30_Init()
   ROMBANK3 = ROMLASTPAGE(0);
 
   /* Set PPU Banks */
-  InfoNES_MemorySet(Map30_Chr_Ram, 0x00, sizeof(Map30_Chr_Ram));
+  Map30_Reg = 0;
   for (int nPage = 0; nPage < 8; ++nPage)
-    PPUBANK[nPage] = &Map30_Chr_Ram[nPage * 0x400];
+    PPUBANK[nPage] = CHRRAMPAGE(nPage);
   InfoNES_SetupChr();
 
   /* Header flags 6 bits 3,0 = %10: one-screen mirroring selected by bit 7 */
@@ -70,13 +70,14 @@ void Map30_Init()
 void Map30_Write(WORD wAddr, BYTE byData)
 {
   /* [MCCP PPPP] M: one-screen select, C: 8 KB CHR-RAM bank, P: 16 KB PRG bank */
+  Map30_Reg = byData;
   BYTE byPrg = ((byData & 0x1f) << 1) % (NesHeader.byRomSize << 1);
   ROMBANK0 = ROMPAGE(byPrg);
   ROMBANK1 = ROMPAGE(byPrg + 1);
 
-  BYTE *pChr = &Map30_Chr_Ram[((byData >> 5) & 0x03) * 0x2000];
+  const int nChr = ((byData >> 5) & 0x03) << 3;
   for (int nPage = 0; nPage < 8; ++nPage)
-    PPUBANK[nPage] = pChr + nPage * 0x400;
+    PPUBANK[nPage] = CHRRAMPAGE(nChr + nPage);
   InfoNES_SetupChr();
 
   if (Map30_OneScreen)

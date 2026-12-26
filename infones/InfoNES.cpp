@@ -104,17 +104,27 @@ BYTE *PPUBANK[16];
 BYTE *CHRRAM_Ext = nullptr;
 DWORD CHRRAM_Ext_Pages = 0;
 
-/* NES 2.0 byte 11, low nibble: CHR-RAM of 64 << n bytes.  More than 8 KB
- * gets its own buffer (kept between games, grown when needed); without
- * memory for it the game runs with the 8 KB in PPURAM as before. */
+/* NES 2.0 byte 11: CHR-RAM of 64 << n bytes, the volatile part in the low
+ * nibble, the battery-backed one in the high.  UNROM 512 (mapper 30) has 32 KB
+ * with an iNES header too.  More than 8 KB gets its own buffer (kept between
+ * games, grown when needed); without memory for it the game runs with the
+ * 8 KB in PPURAM as before. */
 static void InfoNES_SetupChrRam()
 {
   static BYTE *heap = nullptr;
   static DWORD allocated = 0;
   CHRRAM_Ext_Pages = 0;
   DWORD size = 0;
-  if (NesHeader.byVRomSize == 0 && (NesHeader.byInfo2 & 0x0c) == 0x08 && (NesHeader.byReserve[3] & 0x0f))
-    size = 64u << (NesHeader.byReserve[3] & 0x0f);
+  if (MapperNo == 30)
+    size = 0x8000;
+  else if (NesHeader.byVRomSize == 0 && (NesHeader.byInfo2 & 0x0c) == 0x08)
+  {
+    const BYTE byShift = NesHeader.byReserve[3];
+    if (byShift & 0x0f)
+      size += 64u << (byShift & 0x0f);
+    if (byShift >> 4)
+      size += 64u << (byShift >> 4);
+  }
   if (size <= 0x2000 || size > 0x80000)
     return;
   if (size <= DRAM_SIZE && MapperNo != 235)
@@ -1881,6 +1891,7 @@ extern struct value_table_tag g_LSRTable[ 256 ];
 extern struct value_table_tag g_ROLTable[ 2 ][ 256 ];
 extern struct value_table_tag g_RORTable[ 2 ][ 256 ];
 
+extern BYTE  Map30_Reg;
 extern DWORD Map1_bank1;
 extern DWORD Map1_bank2;
 extern DWORD Map1_bank3;
@@ -2016,6 +2027,8 @@ bool save_state(const char * pathname, const void *extra, size_t extra_size)
         f_write(&fd, &Map4_IRQ_Present, 1, &bw);
         f_write(&fd, &Map4_IRQ_Present_Vbl, 1, &bw);
     }
+    if(MapperNo == 30)
+        f_write(&fd, &Map30_Reg, 1, &bw);
     // a banked CHR-RAM (CHRRAM_Ext) holds the pattern tables of the game
     if (CHRRAM_Ext_Pages)
         f_write(&fd, CHRRAM_Ext, CHRRAM_Ext_Pages * 0x400, &bw);
@@ -2131,7 +2144,12 @@ bool load_state(const char * pathname, void *extra, size_t extra_size)
         f_read(&fd, &Map4_IRQ_Present, 1, &br);
         f_read(&fd, &Map4_IRQ_Present_Vbl, 1, &br);
     }
-    if (CHRRAM_Ext_Pages)
+    // the older states of mapper 30 are without its register and CHR-RAM
+    const bool bMap30 = MapperNo == 30 &&
+        f_size(&fd) - f_tell(&fd) >= 1 + CHRRAM_Ext_Pages * 0x400 + extra_size;
+    if (bMap30)
+        f_read(&fd, &Map30_Reg, 1, &br);
+    if (CHRRAM_Ext_Pages && (bMap30 || MapperNo != 30))
         f_read(&fd, CHRRAM_Ext, CHRRAM_Ext_Pages * 0x400, &br);
     if (extra && extra_size) {
         memset(extra, 0, extra_size);
@@ -2140,6 +2158,8 @@ bool load_state(const char * pathname, void *extra, size_t extra_size)
 
     if (MapperNo == 4)
         Map4_Set_PPU_Banks();
+    if (bMap30)
+        Map30_Write(0x8000, Map30_Reg);
     f_close(&fd);
     return true;
 }

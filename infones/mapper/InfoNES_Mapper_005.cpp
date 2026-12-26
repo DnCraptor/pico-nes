@@ -17,6 +17,14 @@ BYTE Map5_IRQ_Enable;
 BYTE Map5_IRQ_Status;
 BYTE Map5_IRQ_Line;
 
+/* A line is drawn at once, so a CHR bank or nametable written in its second
+ * half, which on the hardware changes only the rest of the line, waits here for
+ * the next one ($5105, $5120-$512B; they are write only) */
+#define MAP5_HALF_LINE 43 /* CPU clocks of 128 pixels */
+static struct { WORD wAddr; BYTE byData; } Map5_Late[16];
+static int Map5_Late_Num;
+extern int g_wPassedClocks;
+
 DWORD Map5_Value0;
 DWORD Map5_Value1;
 
@@ -105,6 +113,7 @@ void Map5_Init()
   Map5_IRQ_Enable = 0;
   Map5_IRQ_Status = 0;
   Map5_IRQ_Line = 0;
+  Map5_Late_Num = 0;
 
   /* Set up wiring of the interrupt pin */
   K6502_Set_Int_Wiring(1, 1);
@@ -123,6 +132,9 @@ BYTE Map5_ReadApu(WORD wAddr)
     /* bit7: IRQ pending (cleared by this read), bit6: in frame */
     byRet = Map5_IRQ_Status;
     Map5_IRQ_Status &= ~0x80;
+    /* the pin is released too: a request latched while the I flag was set must
+     * not reach the CPU after it is acknowledged */
+    IRQ_State = IRQ_Wiring;
     break;
 
   case 0x5205:
@@ -143,10 +155,34 @@ BYTE Map5_ReadApu(WORD wAddr)
   return byRet;
 }
 
+static void Map5_Set_Reg(WORD wAddr, BYTE byData);
+
+static void Map5_Late_Flush()
+{
+  for (int i = 0; i < Map5_Late_Num; ++i)
+    Map5_Set_Reg(Map5_Late[i].wAddr, Map5_Late[i].byData);
+  Map5_Late_Num = 0;
+}
+
 /*-------------------------------------------------------------------*/
 /*  Mapper 5 Write to APU Function                                   */
 /*-------------------------------------------------------------------*/
 void Map5_Apu(WORD wAddr, BYTE byData)
+{
+  if ((wAddr == 0x5105 || (wAddr >= 0x5120 && wAddr <= 0x512b)) &&
+      PPU_Scanline < 240 && (PPU_R1 & (R1_SHOW_SCR | R1_SHOW_SP)) &&
+      (Map5_Late_Num || g_wPassedClocks > MAP5_HALF_LINE))
+  {
+    if (Map5_Late_Num == 16)
+      Map5_Late_Flush();
+    Map5_Late[Map5_Late_Num].wAddr = wAddr;
+    Map5_Late[Map5_Late_Num++].byData = byData;
+    return;
+  }
+  Map5_Set_Reg(wAddr, byData);
+}
+
+static void Map5_Set_Reg(WORD wAddr, BYTE byData)
 {
   int nPage;
 
@@ -266,6 +302,10 @@ void Map5_Apu(WORD wAddr, BYTE byData)
     {
       IRQ_REQ;
     }
+    else
+    {
+      IRQ_State = IRQ_Wiring;
+    }
     break;
 
   case 0x5205:
@@ -347,11 +387,16 @@ void Map5_Write(WORD wAddr, BYTE byData)
 /*-------------------------------------------------------------------*/
 void Map5_HSync()
 {
+  Map5_Late_Flush();
+
   if (PPU_Scanline < 240 && (PPU_R1 & (R1_SHOW_SCR | R1_SHOW_SP)))
   {
     Map5_IRQ_Status |= 0x40; /* in frame */
 
-    if (Map5_IRQ_Line != 0 && PPU_Scanline == Map5_IRQ_Line)
+    /* the counter matches at the start of the line, and this is the end of the
+     * line before it (a line later, the handler of line 239 is still running
+     * when the NMI comes, and Castlevania III's intro crashes) */
+    if (PPU_Scanline + 1 == Map5_IRQ_Line && Map5_IRQ_Line < 240)
     {
       Map5_IRQ_Status |= 0x80; /* IRQ pending, until $5204 is read */
     }

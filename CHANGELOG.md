@@ -1,3 +1,9 @@
+# v3.1.9 (319)
+- MMC5: the scanline IRQ comes at the start of its line, not a line later (Castlevania III: the game crashed during the intro, its last pictures were scrambled)
+- UNROM 512 (mapper 30, 32 KB CHR-RAM) on RP2040 too; 32 KB of RAM freed on RP2350
+- Quick saves of mapper 30 games keep the whole CHR-RAM and its bank (older saves still load)
+
+
 # v3.1.8 (318)
 - The launcher is no longer written to the top flash when NES starts: it stays inside the firmware and is copied there only to flash another `.uf2`
 - The top flash is checked first: Murmulator OS / MOS2 is kept, unknown data is overwritten only after a "Yes"
