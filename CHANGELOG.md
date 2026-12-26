@@ -3,6 +3,7 @@
 - The top flash is checked first: Murmulator OS / MOS2 is kept, unknown data is overwritten only after a "Yes"
 - VGA-HDMI builds carry the launcher too
 - ROMs in flash no longer reach the sector below the launcher (the last 260 KB are reserved, not 256)
+- MMC3 split screens: no more one-line stripes (Full Quiet) and no one-line jumps of the playfield (Young Indiana Jones Chronicles)
 
 
 # v3.1.2 (312)

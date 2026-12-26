@@ -765,8 +765,16 @@ bool InfoNES_Main(bool skip_fb)
   return skip_fb;
 }
 
-/* CPU clocks of a scanline executed after the line is rendered */
+/* The H-Sync of the emulation loop, where a mapper raises its IRQ, is dot ~260
+ * of a line (MMC3), so the PPU is done with the line a little earlier:
+ * - the last tile is fetched ~8 CPU clocks before the point where an IRQ handler
+ *   started by the previous H-Sync has used up a whole line. Later writes (MMC3
+ *   CHR banks) are meant for the next line, so the line is rendered before them;
+ * - the VRAM address goes to the next line at dot 256. A write takes effect 3
+ *   clocks after its instruction begins, so a $2006 written in the last ~4 clocks
+ *   comes after that: it is the address of the next line as it is. */
 #define STEP_AFTER_DRAW 8
+#define STEP_AFTER_SCROLL 4
 
 /*===================================================================*/
 /*                                                                   */
@@ -789,6 +797,63 @@ static void __not_in_flash_func(InfoNES_RenderLine)()
 
 /*===================================================================*/
 /*                                                                   */
+/*      InfoNES_NextLineAddr() : VRAM address of the next line       */
+/*                                                                   */
+/*===================================================================*/
+static void __not_in_flash_func(InfoNES_NextLineAddr)()
+{
+  if (!(PPU_R1 & (R1_SHOW_SP | R1_SHOW_SCR)))
+    return;
+
+  PPU_Addr = (PPU_Addr & ~0b10000011111) |
+             (PPU_Temp & 0b10000011111);
+
+  int v = (PPU_Addr >> 12) | ((PPU_Addr >> 2) & (31 << 3));
+  if (v == 29 * 8 + 7)
+  {
+    v = 0;
+    PPU_Addr ^= 0x800;
+  }
+  else if (v == 31 * 8 + 7)
+  {
+    v = 0;
+  }
+  else
+    ++v;
+  PPU_Addr = (PPU_Addr & ~0b111001111100000) |
+             ((v & 7) << 12) | (((v >> 3) & 31) << 5);
+}
+
+/*===================================================================*/
+/*                                                                   */
+/*   InfoNES_StepVisible() : Clocks nFrom..nTo of a visible line     */
+/*                                                                   */
+/*===================================================================*/
+static void __not_in_flash_func(InfoNES_StepVisible)(int nFrom, const int nTo)
+{
+  const int nDraw = STEP_PER_SCANLINE - STEP_AFTER_DRAW;
+  const int nScroll = STEP_PER_SCANLINE - STEP_AFTER_SCROLL;
+
+  K6502_Step(0); // interrupts: only here, not in the parts below
+
+  if (nFrom <= nDraw && nDraw < nTo)
+  {
+    K6502_StepMore(nDraw - nFrom);
+    if (FrameCnt == 0)
+      InfoNES_RenderLine();
+    nFrom = nDraw;
+  }
+  if (nFrom <= nScroll && nScroll < nTo)
+  {
+    K6502_StepMore(nScroll - nFrom);
+    InfoNES_NextLineAddr();
+    nFrom = nScroll;
+  }
+  K6502_StepMore(nTo - nFrom);
+}
+
+/*===================================================================*/
+/*                                                                   */
 /*              InfoNES_Cycle() : The loop of emulation              */
 /*                                                                   */
 /*===================================================================*/
@@ -806,30 +871,19 @@ bool __not_in_flash_func(InfoNES_Cycle)()
   // Emulation loop
   for (;;)
   {
-    /* The PPU fetches the last tile of a line ~8 CPU clocks before the point
-     * where an IRQ handler started by the previous line's H-Sync has used up
-     * a whole line. Writes in these last clocks (MMC3 CHR banks, scroll) are
-     * meant for the next line, so the line is rendered before them. */
-    const bool bDraw = FrameCnt == 0 && PPU_ScanTable[PPU_Scanline] == SCAN_ON_SCREEN;
-    const int nDrawStep = STEP_PER_SCANLINE - STEP_AFTER_DRAW;
-
+    if (PPU_ScanTable[PPU_Scanline] != SCAN_ON_SCREEN)
+    {
+      // Execute instructions
+      K6502_Step(STEP_PER_SCANLINE);
+    }
     // Set a flag if a scanning line is a hit in the sprite #0
-    if (SpriteJustHit == PPU_Scanline &&
-        PPU_ScanTable[PPU_Scanline] == SCAN_ON_SCREEN)
+    else if (SpriteJustHit == PPU_Scanline)
     {
       // # of Steps to execute before sprite #0 hit
       int nStep = SPRRAM[SPR_X] * STEP_PER_SCANLINE / NES_DISP_WIDTH;
-      const bool bDrawFirst = bDraw && nStep > nDrawStep;
 
       // Execute instructions
-      if (bDrawFirst)
-      {
-        K6502_Step(nDrawStep);
-        InfoNES_RenderLine();
-        K6502_StepMore(nStep - nDrawStep);
-      }
-      else
-        K6502_Step(nStep);
+      InfoNES_StepVisible(0, nStep);
 
       // Set a sprite hit flag
       if ((PPU_R1 & R1_SHOW_SP) && (PPU_R1 & R1_SHOW_SCR))
@@ -840,26 +894,12 @@ bool __not_in_flash_func(InfoNES_Cycle)()
         NMI_REQ;
 
       // Execute instructions
-      if (bDraw && !bDrawFirst)
-      {
-        K6502_Step(nDrawStep - nStep);
-        InfoNES_RenderLine();
-        K6502_StepMore(STEP_AFTER_DRAW);
-      }
-      else
-        K6502_Step(STEP_PER_SCANLINE - nStep);
-    }
-    else if (bDraw)
-    {
-      // Execute instructions
-      K6502_Step(nDrawStep);
-      InfoNES_RenderLine();
-      K6502_StepMore(STEP_AFTER_DRAW);
+      InfoNES_StepVisible(nStep, STEP_PER_SCANLINE);
     }
     else
     {
       // Execute instructions
-      K6502_Step(STEP_PER_SCANLINE);
+      InfoNES_StepVisible(0, STEP_PER_SCANLINE);
     }
 
     // Dendy: NTSC-speed CPU in a 312-line frame, so the APU frame sequencer
@@ -932,33 +972,9 @@ int __not_in_flash_func(InfoNES_HSync)()
   // PPU_Scr_H_Byte = PPU_Scr_H_Byte_Next;
   // PPU_Scr_H_Bit = PPU_Scr_H_Bit_Next;
 
-  if ((PPU_R1 & R1_SHOW_SP) || (PPU_R1 & R1_SHOW_SCR))
-  {
-    if (PPU_Scanline >= SCAN_VBLANK_END)
-    {
-      PPU_Addr = PPU_Temp;
-    }
-    else if (PPU_Scanline < SCAN_UNKNOWN_START)
-    {
-      PPU_Addr = (PPU_Addr & ~0b10000011111) |
-                 (PPU_Temp & 0b10000011111);
-
-      int v = (PPU_Addr >> 12) | ((PPU_Addr >> 2) & (31 << 3));
-      if (v == 29 * 8 + 7)
-      {
-        v = 0;
-        PPU_Addr ^= 0x800;
-      }
-      else if (v == 31 * 8 + 7)
-      {
-        v = 0;
-      }
-      else
-        ++v;
-      PPU_Addr = (PPU_Addr & ~0b111001111100000) |
-                 ((v & 7) << 12) | (((v >> 3) & 31) << 5);
-    }
-  }
+  // The visible lines: InfoNES_NextLineAddr()
+  if (((PPU_R1 & R1_SHOW_SP) || (PPU_R1 & R1_SHOW_SCR)) && PPU_Scanline >= SCAN_VBLANK_END)
+    PPU_Addr = PPU_Temp;
 
   /*-------------------------------------------------------------------*/
   /*  Next Scanline                                                    */

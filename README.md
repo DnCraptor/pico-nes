@@ -178,6 +178,11 @@ erased/programmed; reads through XIP leave it off.
 - [ ] m1p2 VGA-HDMI-I2S 317 (UAT): two one-line stripes in Full Quiet. Fixed,
   not yet confirmed on the board: a line was rendered after all of its CPU
   clocks, with the CHR bank the MMC3 IRQ handler sets for the next line.
+- [ ] Young Indiana Jones Chronicles (UAT, VGA): the playfield under the status
+  bar jumps by one line in some frames. Fixed, not yet confirmed on the board:
+  the VRAM address went to the next line after all CPU clocks of a line, and the
+  MMC3 IRQ handler of the game writes $2006 right there: in some frames just
+  before that point, in others just after it.
 
 # Contributors
 ![GitHub Contributors Image](https://contrib.rocks/image?repo=xrip/pico-nes)
