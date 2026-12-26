@@ -88,14 +88,14 @@ void Map96_PPU( WORD wAddr )
 /*-------------------------------------------------------------------*/
 void Map96_Set_Banks()
 {
-  PPUBANK[ 0 ] = CRAMPAGE(((Map96_Reg[0]*4+Map96_Reg[1])<<2)+0);
-  PPUBANK[ 1 ] = CRAMPAGE(((Map96_Reg[0]*4+Map96_Reg[1])<<2)+1);
-  PPUBANK[ 2 ] = CRAMPAGE(((Map96_Reg[0]*4+Map96_Reg[1])<<2)+2);
-  PPUBANK[ 3 ] = CRAMPAGE(((Map96_Reg[0]*4+Map96_Reg[1])<<2)+3);
-  PPUBANK[ 4 ] = CRAMPAGE(((Map96_Reg[0]*4+0x03)<<2)+0);
-  PPUBANK[ 5 ] = CRAMPAGE(((Map96_Reg[0]*4+0x03)<<2)+1);
-  PPUBANK[ 6 ] = CRAMPAGE(((Map96_Reg[0]*4+0x03)<<2)+2);
-  PPUBANK[ 7 ] = CRAMPAGE(((Map96_Reg[0]*4+0x03)<<2)+3);
+  PPUBANK[ 0 ] = CHRRAMPAGE(((Map96_Reg[0]*4+Map96_Reg[1])<<2)+0);
+  PPUBANK[ 1 ] = CHRRAMPAGE(((Map96_Reg[0]*4+Map96_Reg[1])<<2)+1);
+  PPUBANK[ 2 ] = CHRRAMPAGE(((Map96_Reg[0]*4+Map96_Reg[1])<<2)+2);
+  PPUBANK[ 3 ] = CHRRAMPAGE(((Map96_Reg[0]*4+Map96_Reg[1])<<2)+3);
+  PPUBANK[ 4 ] = CHRRAMPAGE(((Map96_Reg[0]*4+0x03)<<2)+0);
+  PPUBANK[ 5 ] = CHRRAMPAGE(((Map96_Reg[0]*4+0x03)<<2)+1);
+  PPUBANK[ 6 ] = CHRRAMPAGE(((Map96_Reg[0]*4+0x03)<<2)+2);
+  PPUBANK[ 7 ] = CHRRAMPAGE(((Map96_Reg[0]*4+0x03)<<2)+3);
   InfoNES_SetupChr();
 }
 

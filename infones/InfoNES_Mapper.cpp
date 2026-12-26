@@ -355,6 +355,7 @@ struct MapperTable_tag MapperTable[] =
 #include "mapper/InfoNES_Mapper_251.cpp"
 #include "mapper/InfoNES_Mapper_252.cpp"
 #include "mapper/InfoNES_Mapper_255.cpp"
+#include "mapper/InfoNES_MapperState.cpp"
 /* */
 
 /* End of InfoNES_Mapper.cpp */

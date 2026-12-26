@@ -204,7 +204,8 @@ SETTINGS settings = {
     .demo_timer = 1,
     .custom_base = 0,
     .custom_hue = 0,
-    .custom_sat = 100
+    .custom_sat = 100,
+    .overscan = 0
 };
 
 /* Ctrl+Alt+Del, Ctrl+Home, Hard Reset and the UF2 handoff take the same
@@ -1017,7 +1018,7 @@ static void osd_update() {
     if (strcmp(text, osd_len ? osd_text : "") != 0) osd_set(text);
 }
 
-static void __not_in_flash_func(osd_draw_line)(const int line) {
+static void osd_draw_line(const int line) {
     const unsigned len = osd_len;
     if (!len || line < OSD_Y || line >= OSD_Y + 8) return;
     const int row = line - OSD_Y;
@@ -1203,9 +1204,31 @@ void __not_in_flash_func(InfoNES_PreDrawLine)(int line) {
     InfoNES_SetLineBuffer(linebuffer, NES_DISP_WIDTH);
 }
 
+/* Overscan: the edges a TV of the time hid behind its frame, where many games
+   leave wrong colours while they scroll.  Pixels at the left and at the right
+   (multiples of 4), lines at the top and at the bottom. */
+#define OVERSCAN_X 16
+#define OVERSCAN_Y 8
+
+static void overscan_draw_line(const int line) {
+    volatile uint32_t *dst = (volatile uint32_t *)SCREEN[line]; // volatile: no memset call
+    const bool whole = line < OVERSCAN_Y || line >= NES_DISP_HEIGHT - OVERSCAN_Y;
+    const int words = (whole ? NES_DISP_WIDTH / 2 : OVERSCAN_X) / 4;
+    for (int i = 0; i < words; ++i) {
+        dst[i] = 0x0F0F0F0Fu; // black
+        dst[NES_DISP_WIDTH / 4 - 1 - i] = 0x0F0F0F0Fu;
+    }
+}
+
+/* What is drawn over the line now and then: in flash, RP2040 has no RAM to spare */
+static void __noinline draw_line_over(const int line) {
+    if (settings.overscan) overscan_draw_line(line);
+    osd_draw_line(line); // Demo / REC
+}
+
 void __not_in_flash_func(InfoNES_PostDrawLine)(int line) {
     for (int x = 0; x < NES_DISP_WIDTH; x++) SCREEN[line][x] = (uint8_t)linebuffer[x];
-    osd_draw_line(line); // Demo / REC
+    if (settings.overscan || osd_len) draw_line_over(line);
 }
 
 /* Renderer loop on Pico's second core: the display, and Common's keyboard,
@@ -2040,6 +2063,7 @@ static void settings_sanitize() {
     if (settings.demo_duration >= count_of(demo_seconds)) settings.demo_duration = 0;
     if (settings.demo_name > 1) settings.demo_name = 1;
     if (settings.demo_timer > 1) settings.demo_timer = 1;
+    if (settings.overscan > 1) settings.overscan = 0;
     if (save_slot > 8) save_slot = 0;
 }
 
@@ -2606,12 +2630,15 @@ const MenuItem menu_items[] = {
     { "Shift Lines: %s", ARRAY, &settings.tv_shift_lines, nullptr, 1, { "NO ", "YES" } },
     { "Shift half frame: %s", ARRAY, &settings.tv_shift_half_frame, nullptr, 1, { "NO ", "YES" } },
 #endif
+    { "Overscan: %s", ARRAY, &settings.overscan, nullptr, 1, { "OFF", "ON " } },
     { "NES Palette: %-9s", ARRAY, &settings.nes_palette, nullptr, NES_PALETTE_CUSTOM, { NES_PALETTE_NAMES } },
     { "", GAME_INI, nullptr, &game_ini_action, 0, {} },
     { "Timing: %s", ARRAY, &settings.nes_timing, nullptr, 3, { "Auto ", "NTSC ", "PAL  ", "Dendy" } },
     { "Game Genie", CHEATS, nullptr, nullptr, 0, {} },
     { "Clocks", CLOCKS, nullptr, nullptr, 0, {} },
+#if !SOFTTV // no row left for it there
     { "", NONE, nullptr, nullptr, 0, {} },
+#endif
     { "Unlink all sticky game palettes", UNLINK_ALL, nullptr, nullptr, 0, {} },
     { "Hard Reset", HARD_RESET, nullptr, nullptr, 0, {} },
 };

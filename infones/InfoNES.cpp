@@ -105,18 +105,20 @@ BYTE *CHRRAM_Ext = nullptr;
 DWORD CHRRAM_Ext_Pages = 0;
 
 /* NES 2.0 byte 11: CHR-RAM of 64 << n bytes, the volatile part in the low
- * nibble, the battery-backed one in the high.  UNROM 512 (mapper 30) has 32 KB
- * with an iNES header too.  More than 8 KB gets its own buffer (kept between
- * games, grown when needed); without memory for it the game runs with the
- * 8 KB in PPURAM as before. */
+ * nibble, the battery-backed one in the high.  UNROM 512 (mapper 30), CPROM
+ * (13) and Oeka Kids (96) have more than 8 KB with an iNES header too.  More
+ * than 8 KB gets its own buffer (kept between games, grown when needed);
+ * without memory for it the game runs with the 8 KB in PPURAM as before. */
 static void InfoNES_SetupChrRam()
 {
   static BYTE *heap = nullptr;
   static DWORD allocated = 0;
   CHRRAM_Ext_Pages = 0;
   DWORD size = 0;
-  if (MapperNo == 30)
+  if (MapperNo == 30 || MapperNo == 96)
     size = 0x8000;
+  else if (MapperNo == 13)
+    size = 0x4000;
   else if (NesHeader.byVRomSize == 0 && (NesHeader.byInfo2 & 0x0c) == 0x08)
   {
     const BYTE byShift = NesHeader.byReserve[3];
@@ -1922,6 +1924,72 @@ void Map4_Set_PPU_Banks();
 #include "ff.h"
 /* The state file: the path is the emulator's (/.config/nes/...) */
 static FIL state_fd; // one file object for saving and loading
+
+/* The last block of a state file, after the emulator's trailer: PPUCTRL, the
+ * banks and the registers of the mapper.  Files of up to v3.1.8 end without it,
+ * and those versions do not read this far. */
+#define STATE_BLOCK_MAGIC 0x31534d4e /* "NMS1" */
+struct state_block_tag
+{
+    DWORD dwMagic;
+    WORD wMapperNo;
+    WORD wPPU_R0;
+    DWORD dwSize; /* of what follows */
+};
+
+static DWORD state_block_size()
+{
+    DWORD dwSize = (4 + 1 + 16) * sizeof(DWORD);
+    const WORD wNo = InfoNES_MapperStateNo();
+    for (const struct MapperState_tag *p = MapperStateTable; p->pData; ++p)
+        if (p->nMapperNo == wNo)
+            dwSize += p->dwSize;
+    return dwSize;
+}
+
+static void state_block_save(FIL &fd)
+{
+    UINT bw;
+    const struct state_block_tag head = {STATE_BLOCK_MAGIC, MapperNo, PPU_R0, state_block_size()};
+    f_write(&fd, &head, sizeof(head), &bw);
+    for (int i = 0; i < 4 + 1 + 16; ++i)
+    {
+        const DWORD dwBank = InfoNES_BankToState(i < 4 ? ROMBANK[i] : i == 4 ? SRAMBANK : PPUBANK[i - 5]);
+        f_write(&fd, &dwBank, sizeof(dwBank), &bw);
+    }
+    const WORD wNo = InfoNES_MapperStateNo();
+    for (const struct MapperState_tag *p = MapperStateTable; p->pData; ++p)
+        if (p->nMapperNo == wNo)
+            f_write(&fd, p->pData, p->dwSize, &bw);
+}
+
+static void state_block_load(FIL &fd)
+{
+    UINT br;
+    struct state_block_tag head;
+    if (f_read(&fd, &head, sizeof(head), &br) != FR_OK || br != sizeof(head) ||
+        head.dwMagic != STATE_BLOCK_MAGIC || head.wMapperNo != MapperNo ||
+        head.dwSize != state_block_size() || f_size(&fd) - f_tell(&fd) < head.dwSize)
+        return; // an older state, or a mapper with other variables
+
+    PPU_R0 = (BYTE)head.wPPU_R0;
+    PPU_BG_Base = (PPU_R0 & R0_BG_ADDR) ? ChrBuf + 256 * 64 : ChrBuf;
+    PPU_SP_Base = (PPU_R0 & R0_SP_ADDR) ? ChrBuf + 256 * 64 : ChrBuf;
+    PPU_SP_Height = (PPU_R0 & R0_SP_SIZE) ? 16 : 8;
+
+    for (int i = 0; i < 4 + 1 + 16; ++i)
+    {
+        BYTE *&pBank = i < 4 ? ROMBANK[i] : i == 4 ? SRAMBANK : PPUBANK[i - 5];
+        DWORD dwBank;
+        f_read(&fd, &dwBank, sizeof(dwBank), &br);
+        pBank = InfoNES_BankFromState(dwBank, pBank);
+    }
+    const WORD wNo = InfoNES_MapperStateNo();
+    for (const struct MapperState_tag *p = MapperStateTable; p->pData; ++p)
+        if (p->nMapperNo == wNo)
+            f_read(&fd, p->pData, p->dwSize, &br);
+}
+
 /* extra: the emulator's trailer (the movie position), after the state */
 bool save_state(const char * pathname, const void *extra, size_t extra_size)
 {
@@ -2034,6 +2102,7 @@ bool save_state(const char * pathname, const void *extra, size_t extra_size)
         f_write(&fd, CHRRAM_Ext, CHRRAM_Ext_Pages * 0x400, &bw);
     if (extra && extra_size)
         f_write(&fd, extra, extra_size, &bw);
+    state_block_save(fd);
 
     return f_close(&fd) == FR_OK;
 }
@@ -2144,12 +2213,15 @@ bool load_state(const char * pathname, void *extra, size_t extra_size)
         f_read(&fd, &Map4_IRQ_Present, 1, &br);
         f_read(&fd, &Map4_IRQ_Present_Vbl, 1, &br);
     }
-    // the older states of mapper 30 are without its register and CHR-RAM
-    const bool bMap30 = MapperNo == 30 &&
-        f_size(&fd) - f_tell(&fd) >= 1 + CHRRAM_Ext_Pages * 0x400 + extra_size;
+    // the older states of mappers 13, 30 and 96 are without the CHR-RAM, of
+    // 30 without its register too
+    const bool bChrRam = CHRRAM_Ext_Pages &&
+        ((MapperNo != 13 && MapperNo != 30 && MapperNo != 96) ||
+         f_size(&fd) - f_tell(&fd) >= (MapperNo == 30) + CHRRAM_Ext_Pages * 0x400 + extra_size);
+    const bool bMap30 = bChrRam && MapperNo == 30;
     if (bMap30)
         f_read(&fd, &Map30_Reg, 1, &br);
-    if (CHRRAM_Ext_Pages && (bMap30 || MapperNo != 30))
+    if (bChrRam)
         f_read(&fd, CHRRAM_Ext, CHRRAM_Ext_Pages * 0x400, &br);
     if (extra && extra_size) {
         memset(extra, 0, extra_size);
@@ -2160,6 +2232,7 @@ bool load_state(const char * pathname, void *extra, size_t extra_size)
         Map4_Set_PPU_Banks();
     if (bMap30)
         Map30_Write(0x8000, Map30_Reg);
+    state_block_load(fd); // last: its banks are the exact ones
     f_close(&fd);
     return true;
 }

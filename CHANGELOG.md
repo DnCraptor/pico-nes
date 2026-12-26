@@ -1,7 +1,9 @@
 # v3.1.9 (319)
 - MMC5: the scanline IRQ comes at the start of its line, not a line later (Castlevania III: the game crashed during the intro, its last pictures were scrambled)
 - UNROM 512 (mapper 30, 32 KB CHR-RAM) on RP2040 too; 32 KB of RAM freed on RP2350
-- Quick saves of mapper 30 games keep the whole CHR-RAM and its bank (older saves still load)
+- Mappers 13 (CPROM) and 96 (Oeka Kids): their CHR-RAM of more than 8 KB no longer overwrites the nametables and other memory
+- Quick saves are complete for every mapper: graphics banks, mapper registers and memory, PPUCTRL (older saves still load, as before)
+- Menu: Overscan ON / OFF hides the picture edges a TV used to hide (wrong colours there while scrolling)
 
 
 # v3.1.8 (318)

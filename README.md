@@ -118,9 +118,12 @@ gamepad quick save/load uses the slot last selected with Ctrl/Alt + Fx or in the
 ## Menu (the murmHandheld order)
 Return to game, Save state, Load state, Reset to ROM select, Start recording
 game, Play recording game, Demo time / name OSD / timer OSD, Start Demo, the
-settings (players, Swap AB, volume, video options, NES Palette, Link palette
-to game, Timing, Game Genie, Clocks), Unlink all sticky game palettes, Hard
-Reset (Return to launcher when the launcher started this firmware) last.
+settings (players, Swap AB, volume, video options, Overscan, NES Palette, Link
+palette to game, Timing, Game Genie, Clocks), Unlink all sticky game palettes,
+Hard Reset (Return to launcher when the launcher started this firmware) last.
+"Overscan: ON" blackens the edges a TV used to hide (16 pixels at the left and
+at the right, 8 lines at the top and at the bottom): many games leave columns
+of wrong colours there while they scroll. OFF by default.
 Items that need a running cartridge are grey without it. From the browser,
 Start / Play recording use the cartridge under the cursor.
 

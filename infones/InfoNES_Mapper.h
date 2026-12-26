@@ -59,6 +59,18 @@ struct MapperTable_tag
 
 extern struct MapperTable_tag MapperTable[];
 
+/* The mappers in quick saves (InfoNES_MapperState.cpp) */
+struct MapperState_tag
+{
+  WORD nMapperNo;
+  DWORD dwSize;
+  void *pData;
+};
+extern const struct MapperState_tag MapperStateTable[]; /* ends with pData == NULL */
+DWORD InfoNES_BankToState(const BYTE *pBank);
+BYTE *InfoNES_BankFromState(DWORD dwState, BYTE *pBank);
+WORD InfoNES_MapperStateNo();
+
 /*-------------------------------------------------------------------*/
 /*  Function prototypes                                              */
 /*-------------------------------------------------------------------*/

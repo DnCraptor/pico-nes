@@ -46,14 +46,14 @@ void Map13_Init()
   ROMBANK3 = ROMPAGE( 3 );
 
   /* Set PPU Banks */
-  PPUBANK[ 0 ] = CRAMPAGE( 0 );
-  PPUBANK[ 1 ] = CRAMPAGE( 1 );
-  PPUBANK[ 2 ] = CRAMPAGE( 2 );
-  PPUBANK[ 3 ] = CRAMPAGE( 3 );
-  PPUBANK[ 4 ] = CRAMPAGE( 0 );
-  PPUBANK[ 5 ] = CRAMPAGE( 1 );
-  PPUBANK[ 6 ] = CRAMPAGE( 2 );
-  PPUBANK[ 7 ] = CRAMPAGE( 3 );
+  PPUBANK[ 0 ] = CHRRAMPAGE( 0 );
+  PPUBANK[ 1 ] = CHRRAMPAGE( 1 );
+  PPUBANK[ 2 ] = CHRRAMPAGE( 2 );
+  PPUBANK[ 3 ] = CHRRAMPAGE( 3 );
+  PPUBANK[ 4 ] = CHRRAMPAGE( 0 );
+  PPUBANK[ 5 ] = CHRRAMPAGE( 1 );
+  PPUBANK[ 6 ] = CHRRAMPAGE( 2 );
+  PPUBANK[ 7 ] = CHRRAMPAGE( 3 );
   InfoNES_SetupChr();
 
   /* Set up wiring of the interrupt pin */
@@ -72,9 +72,9 @@ void Map13_Write( WORD wAddr, BYTE byData )
   ROMBANK3 = ROMPAGE((((byData&0x30)>>2)+3) % (NesHeader.byRomSize<<1));
 
   /* Set PPU Banks */
-  PPUBANK[ 4 ] = CRAMPAGE(((byData&0x03)<<2)+0);
-  PPUBANK[ 5 ] = CRAMPAGE(((byData&0x03)<<2)+1);
-  PPUBANK[ 6 ] = CRAMPAGE(((byData&0x03)<<2)+2);
-  PPUBANK[ 7 ] = CRAMPAGE(((byData&0x03)<<2)+3);
+  PPUBANK[ 4 ] = CHRRAMPAGE(((byData&0x03)<<2)+0);
+  PPUBANK[ 5 ] = CHRRAMPAGE(((byData&0x03)<<2)+1);
+  PPUBANK[ 6 ] = CHRRAMPAGE(((byData&0x03)<<2)+2);
+  PPUBANK[ 7 ] = CHRRAMPAGE(((byData&0x03)<<2)+3);
   InfoNES_SetupChr();
 }
