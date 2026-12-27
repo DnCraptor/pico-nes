@@ -39,4 +39,5 @@ typedef struct __attribute__((__packed__)) {
     uint8_t custom_sat;    // CUSTOM palette: 50..150 %
     uint8_t overscan;      // 1 - the edges a TV hides are black
     uint8_t double_buffer; // RP2350: 1 - only complete frames are shown
+    uint8_t tv_left;       // TV-SOFT: the picture to the left, 0..16 pixels
 } SETTINGS;

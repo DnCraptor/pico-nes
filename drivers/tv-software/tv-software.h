@@ -30,6 +30,7 @@ typedef enum COLOR_FREQ_t {
 
 // Configure composite output before initialization or the next graphics_set_mode().
 void graphics_set_tv(bool pal, bool color, bool shift_lines, bool shift_half_frame);
+void graphics_set_tv_shift(uint8_t pixels); // the picture to the left, 0..16 NES pixels
 
 // TODO: Сделать настраиваемо
 static const uint8_t textmode_palette[16] = {

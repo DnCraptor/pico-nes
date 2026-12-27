@@ -131,6 +131,9 @@ is shown, always; a 50 Hz game on a 60 Hz display still shows the border.
 "Overscan: ON" blackens the edges a TV used to hide (16 pixels at the left and
 at the right, 8 lines at the top and at the bottom): many games leave columns
 of wrong colours there while they scroll. OFF by default.
+"Picture left" (TV-SOFT) moves the picture 0..16 pixels to the left, for a
+display that shows it too far to the right and cuts its right edge. 0, the
+default, is the place a real console gives it. The menu moves at once, too.
 Items that need a running cartridge are grey without it, "Unlink all sticky game
 palettes" is grey when no game has a linked palette. From the browser,
 Start / Play recording use the cartridge under the cursor.

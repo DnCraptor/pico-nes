@@ -1,3 +1,10 @@
+# v3.2.6 (326)
+- Mapper 90: Mortal Kombat II Special starts. The name tables stay in the console's memory, as on the boards of these cartridges, and the line counter of the mapper follows the hardware
+- Mapper 4: the status bar of Mickey's Safari in Letterland does not jump any more. The line counter also counts while the game has the picture off, and the Acclaim board gives its interrupt a little later, as the real one
+- Palette: values above $3F are cut to 6 bits, as in the PPU (Castlevania III / Akumajou Densetsu writes $FF and got random colours for some frames)
+- TV-SOFT: "Picture left" moves the picture up to 16 pixels to the left, for displays that show it too far to the right
+
+
 # v3.2.5 (325)
 - Sound: samples that a game plays with the CPU ($4011) are heard also while the DPCM channel is off (the finishing blows and the title of Battletoads & Double Dragon were silent), at their right moment in the line and with all 7 bits
 

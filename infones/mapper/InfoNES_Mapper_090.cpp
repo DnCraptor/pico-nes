@@ -179,17 +179,19 @@ void Map90_Write( WORD wAddr, BYTE byData )
       Map90_Sync_Mirror();
       break;
 
+    case 0xc000:
+      Map90_IRQ_Enable = byData & 0x01;
+      if ( !Map90_IRQ_Enable )
+        IRQ_State = IRQ_Wiring;
+      break;
+
     case 0xc002:
       Map90_IRQ_Enable = 0;
+      IRQ_State = IRQ_Wiring;
       break;
 
     case 0xc003:
-    case 0xc004:
-      if ( Map90_IRQ_Enable == 0 )
-      {
-        Map90_IRQ_Enable = 1;
-        Map90_IRQ_Cnt = Map90_IRQ_Latch;
-      }
+      Map90_IRQ_Enable = 1;
       break;
 
     case 0xc005:
@@ -229,21 +231,14 @@ void Map90_HSync()
  *  Callback at HSync
  *
  */
-  if ( 0 <= PPU_Scanline && PPU_Scanline <= 239 )
+  // The counter goes down in each line that is fetched, the one before the
+  // picture included, and raises the IRQ when it passes 0
+  if ( ( PPU_Scanline <= 239 || PPU_Scanline == SCAN_VBLANK_END ) &&
+       PPU_R1 & ( R1_SHOW_SCR | R1_SHOW_SP ) )
   {
-    if ( PPU_R1 & R1_SHOW_SCR || PPU_R1 & R1_SHOW_SP )
+    if ( Map90_IRQ_Cnt-- == 0 && Map90_IRQ_Enable )
     {
-      if ( Map90_IRQ_Cnt == 0 )
-      {
-        if ( Map90_IRQ_Enable )
-        {
-          IRQ_REQ;
-        }
-        Map90_IRQ_Latch = 0;
-        Map90_IRQ_Enable = 0;
-      } else {
-        Map90_IRQ_Cnt--;
-      }
+      IRQ_REQ;
     }
   }
 }
@@ -253,48 +248,12 @@ void Map90_HSync()
 /*-------------------------------------------------------------------*/
 void Map90_Sync_Mirror( void )
 {
-  BYTE byPage;
-  DWORD dwNamBank[ 4 ];
+  /* On the boards of this mapper a jumper turns off the name tables of
+     $B000-$B007 (bit 5 of $D000), only $D001 sets them. Mortal Kombat II
+     writes both: its screen was taken from the CHR ROM. */
+  static const BYTE byMirroring[ 4 ] = { 1, 0, 3, 2 };
 
-  for ( byPage = 0; byPage < 4; byPage++ )
-  {
-    dwNamBank[ byPage ] = 
-      ( (DWORD)Map90_Nam_High_Reg[ byPage ] << 8 ) | (DWORD)Map90_Nam_Low_Reg[ byPage ];
-  }
-
-  if ( Map90_Mirror_Mode )
-  {
-    for ( byPage = 0; byPage < 4; byPage++ )
-    {
-      if ( !Map90_Nam_High_Reg[ byPage ] && ( Map90_Nam_Low_Reg[ byPage ] == byPage ) )
-      {
-        Map90_Mirror_Mode = 0;
-      }
-    }
-
-    if ( Map90_Mirror_Mode )
-    {
-        PPUBANK[ NAME_TABLE0 ] = VROMPAGE( dwNamBank[ 0 ] % ( NesHeader.byVRomSize << 3 ) );
-        PPUBANK[ NAME_TABLE1 ] = VROMPAGE( dwNamBank[ 1 ] % ( NesHeader.byVRomSize << 3 ) );
-        PPUBANK[ NAME_TABLE2 ] = VROMPAGE( dwNamBank[ 2 ] % ( NesHeader.byVRomSize << 3 ) );
-        PPUBANK[ NAME_TABLE3 ] = VROMPAGE( dwNamBank[ 3 ] % ( NesHeader.byVRomSize << 3 ) );
-    }
-  } else {
-    switch ( Map90_Mirror_Type )
-    {
-      case 0x00:
-        InfoNES_Mirroring( 1 );
-        break;
-
-      case 0x01:
-        InfoNES_Mirroring( 0 );
-        break;
-
-      default:
-        InfoNES_Mirroring( 3 );
-        break;
-    }
-  }
+  InfoNES_Mirroring( byMirroring[ Map90_Mirror_Type & 0x03 ] );
 }
 
 /*-------------------------------------------------------------------*/

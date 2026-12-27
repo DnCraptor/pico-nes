@@ -184,6 +184,37 @@ static uint8_t __scratch_y("buff4") paletteRGB[3][256]; //768 байт
 static repeating_timer_t video_timer;
 
 
+// The colour burst: its first sample / 4, and its samples
+#define TV_BURST_PAL 23
+#define TV_BURST_NTSC 19
+#define TV_BURST_LEN 40
+
+// NES pixel: samples = 0x100 / this
+#define TV_DI_PAL 77
+#define TV_DI_NTSC 96
+
+static uint8_t tv_shift_px = 0; // setting: the picture moved to the left, NES pixels
+static int nes_lead_shift = 0;  // the part of it taken from the margin of the NES picture
+
+/* The start of the picture in the line, by the standard or moved to the left:
+   some displays show the line from an earlier moment. Whole periods of the
+   subcarrier (4 samples), so the colours stay. The picture begins after the
+   colour burst; what does not fit there comes from the NES picture's margin. */
+static void tv_place_picture(void) {
+    const bool pal = tv_out_mode.c_freq == _4433619;
+    const int begin = 10.5 * video_mode.H_len / 64;
+    const int shift = (tv_shift_px * 0x100 / (pal ? TV_DI_PAL : TV_DI_NTSC) + 2) & ~3;
+    const int room = (begin - (pal ? TV_BURST_PAL : TV_BURST_NTSC) * 4 - TV_BURST_LEN) & ~3;
+    const int whole = shift < room ? shift : room;
+    nes_lead_shift = shift - whole;
+    video_mode.begin_img_shx = begin - whole;
+}
+
+void graphics_set_tv_shift(uint8_t pixels) {
+    tv_shift_px = pixels;
+    if (SM_video != -1) tv_place_picture();
+}
+
 void graphics_set_modeTV(tv_out_mode_t mode) {
     if (SM_video == -1) return;
     //можно добавить проверку на валидность данных, но пока так
@@ -219,7 +250,7 @@ void graphics_set_modeTV(tv_out_mode_t mode) {
     video_mode.sync_size = 4.7 * video_mode.H_len / 64;
     video_mode.sync_size &= 0xfffffff8;
 
-    video_mode.begin_img_shx = 10.5 * video_mode.H_len / 64;
+    tv_place_picture();
     video_mode.img_W = video_mode.H_len - ((12 * video_mode.H_len) / 64);
     video_mode.img_W &= 0xfffffffc;
 
@@ -881,15 +912,15 @@ static bool __time_critical_func(video_timer_callbackTV)(repeating_timer_t* rt) 
             fast_memset(output_buffer8, video_mode.SYNC_TMPL, video_mode.sync_size);
             fast_memset(output_buffer8 + video_mode.sync_size, video_mode.NO_SYNC_TMPL,
                    video_mode.begin_img_shx - video_mode.sync_size);
-            int post_img_clear = 60;
+            const int post_img_clear = video_mode.H_len - video_mode.begin_img_shx - video_mode.img_W;
             fast_memset(output_buffer8 + (video_mode.H_len - post_img_clear), video_mode.NO_SYNC_TMPL, post_img_clear);
 
 
             // // //цветовая вспышка
-            int mul_sh = 19;
-            if (tv_out_mode.c_freq == _4433619) mul_sh = 23; //сдвиг вспышки для более высокой частоты
-            if (li) fast_memcpy(output_buffer8 + 0 + mul_sh * 4, cb[1], 40);
-            else fast_memcpy(output_buffer8 + 0 + mul_sh * 4, cb[0], 40);
+            int mul_sh = TV_BURST_NTSC;
+            if (tv_out_mode.c_freq == _4433619) mul_sh = TV_BURST_PAL; //сдвиг вспышки для более высокой частоты
+            if (li) fast_memcpy(output_buffer8 + 0 + mul_sh * 4, cb[1], TV_BURST_LEN);
+            else fast_memcpy(output_buffer8 + 0 + mul_sh * 4, cb[0], TV_BURST_LEN);
 
             //цветовая вспышка V2
 
@@ -1069,7 +1100,7 @@ static bool __time_critical_func(video_timer_callbackTV)(repeating_timer_t* rt) 
                             // Dendy (PAL): 26.601712/5 = 5.3203 MHz vs 17.7345 MHz -> 3.33 samples/pixel,
                             // NES (NTSC):  21.477272/4 = 5.3693 MHz vs 14.3182 MHz -> 2.67 samples/pixel.
                             // 256 pixels then take ~48 us of the ~52 us active line, as on a real TV.
-                            const int di_nes = (tv_out_mode.c_freq == _4433619) ? 77 : 96;
+                            const int di_nes = (tv_out_mode.c_freq == _4433619) ? TV_DI_PAL : TV_DI_NTSC;
                             /* Every line maps the pixels to the samples the same way (the
                                accumulator starts at 0x100), so the samples of each pixel
                                are counted once per mode, here, and a line is written a
@@ -1078,10 +1109,11 @@ static bool __time_critical_func(video_timer_callbackTV)(repeating_timer_t* rt) 
                                jittered from the middle down. */
                             int width = graphics_buffer.width;
                             if (width > NES_RUN_MAX) width = NES_RUN_MAX;
-                            const int key = width << 8 | di_nes | video_mode.img_W << 16;
+                            const int lead_shift = nes_lead_shift; // 0..12, a multiple of 4: two free bits of the key
+                            const int key = width << 8 | di_nes | video_mode.img_W << 16 | lead_shift << 24;
                             if (key != nes_run_key) {
                                 const int samples = (width * 0x100 + di_nes - 1) / di_nes;
-                                nes_run_lead = ((video_mode.img_W - samples) / 2) & ~3; // keep subcarrier phase
+                                nes_run_lead = (((video_mode.img_W - samples) / 2) & ~3) - lead_shift; // keep subcarrier phase
                                 if (nes_run_lead < 0) nes_run_lead = 0;
                                 int count = samples;
                                 // a pixel writes 4 samples, the next one overwrites the extra ones

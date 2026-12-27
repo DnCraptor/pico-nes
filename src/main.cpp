@@ -213,7 +213,8 @@ SETTINGS settings = {
     .custom_hue = 0,
     .custom_sat = 100,
     .overscan = 0,
-    .double_buffer = 1
+    .double_buffer = 1,
+    .tv_left = 0
 };
 
 /* Ctrl+Alt+Del, Ctrl+Home, Hard Reset and the UF2 handoff take the same
@@ -2191,6 +2192,7 @@ static void settings_sanitize() {
     if (settings.demo_timer > 1) settings.demo_timer = 1;
     if (settings.overscan > 1) settings.overscan = 0;
     if (settings.double_buffer > 1) settings.double_buffer = 1;
+    if (settings.tv_left > 16) settings.tv_left = 0;
     if (save_slot > 8) save_slot = 0;
 }
 
@@ -2750,13 +2752,15 @@ const MenuItem menu_items[] = {
     { "Reset to ROM select", ROM_SELECT, nullptr, nullptr, 0, {} },
     { "Start recording game", START_RECORD, nullptr, nullptr, 0, {} },
     { "Play recording game", PLAY_RECORD, nullptr, nullptr, 0, {} },
+#if !(PICO_RP2350 && SOFTTV) // no row left for it there
     { "", NONE, nullptr, nullptr, 0, {} },
+#endif
     { "Demo time:      %s", ARRAY, &settings.demo_duration, nullptr, 7,
       { "15 sec", "30 sec", "45 sec", "1 min", "2 min", "3 min", "5 min", "10 min" } },
     { "Demo name OSD:  %s", ARRAY, &settings.demo_name, nullptr, 1, { "OFF", "ON " } },
     { "Demo timer OSD: %s", ARRAY, &settings.demo_timer, nullptr, 1, { "OFF", "ON " } },
     { "Start Demo", START_DEMO, nullptr, nullptr, 0, {} },
-#if !(PICO_RP2350 && SOFTTV) // no row left for it there
+#if !SOFTTV // no row left for it there
     { "", NONE, nullptr, nullptr, 0, {} },
 #endif
     { "Player 1: %s", ARRAY, &settings.player_1_input, nullptr, 3, { "Keyboard ", "Gamepad 1", "Gamepad 2", "Combined " } },
@@ -2776,6 +2780,7 @@ const MenuItem menu_items[] = {
     { "Colors: %s", ARRAY, &settings.tv_color, nullptr, 1, { "NO ", "YES" } },
     { "Shift Lines: %s", ARRAY, &settings.tv_shift_lines, nullptr, 1, { "NO ", "YES" } },
     { "Shift half frame: %s", ARRAY, &settings.tv_shift_half_frame, nullptr, 1, { "NO ", "YES" } },
+    { "Picture left: %2d px", INT, &settings.tv_left, nullptr, 16, {} },
 #endif
 #if PICO_RP2350
     { "Double buffer: %s", ARRAY, &settings.double_buffer, nullptr, 1, { "OFF", "ON " } },
@@ -3043,6 +3048,9 @@ int menu(bool opened_by_hotkey) {
                             if ((pressed & MENU_BTN_LEFT) && *value > 0) {
                                 (*value)--;
                             }
+#if SOFTTV
+                            graphics_set_tv_shift(settings.tv_left); // seen at once
+#endif
                         }
                         break;
                     case RETURN:
@@ -3467,6 +3475,7 @@ int main() {
 #if SOFTTV
     graphics_set_tv(settings.tv_system == 0, settings.tv_color,
                     settings.tv_shift_lines, settings.tv_shift_half_frame);
+    graphics_set_tv_shift(settings.tv_left);
 #endif
 
     sem_init(&vga_start_semaphore, 0, 1);

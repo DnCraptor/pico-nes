@@ -20,6 +20,20 @@ BYTE Map4_IRQ_Request;
 BYTE Map4_IRQ_Present;
 BYTE Map4_IRQ_Present_Vbl;
 
+/* Mickey's Safari in Letterland: its board has Acclaim's MC-ACC in place of the
+   MMC3.  The IRQ comes 4 dots later there, and the game writes $2001 and $2006
+   at the very end of a line: with the MMC3's timing the status bar jumps. */
+static bool Map4_bMcAcc;
+extern int g_wPassedClocks; // K6502.cpp
+
+static bool Map4_IsMcAcc()
+{
+  static const BYTE byHandler[] = { 0x8d, 0x00, 0xe0, 0x48, 0x8a, 0x48, 0x98, 0x48,
+                                    0xa9, 0x85, 0x85, 0x2c, 0xa9, 0x8c, 0x85, 0x2d };
+  return NesHeader.byRomSize == 8 &&
+         memcmp( ROM + 0x1cbb6, byHandler, sizeof byHandler ) == 0;
+}
+
 /*-------------------------------------------------------------------*/
 /*  Initialize Mapper 4                                              */
 /*-------------------------------------------------------------------*/
@@ -88,6 +102,7 @@ void Map4_Init()
   Map4_IRQ_Request = 0;
   Map4_IRQ_Present = 0;
   Map4_IRQ_Present_Vbl = 0;
+  Map4_bMcAcc = Map4_IsMcAcc();
 
   /* Set up wiring of the interrupt pin */
   K6502_Set_Int_Wiring( 1, 1 ); 
@@ -238,8 +253,26 @@ void Map4_HSync()
  *  Callback at HSync
  *
  */
-  if ( ( 0 <= PPU_Scanline && PPU_Scanline <= 239 ) && 
-       ( PPU_R1 & R1_SHOW_SCR || PPU_R1 & R1_SHOW_SP ) )
+  // A12 of the PPU clocks the counter. With the screen off it is a bit of the
+  // address the game sets in $2006: Mickey's Safari in Letterland writes the
+  // palette ($3Fxx) in the middle of the picture, and that is one clock more
+  static BYTE byA12;
+  bool bClock = false;
+  if ( PPU_Scanline <= 239 )
+  {
+    if ( PPU_R1 & ( R1_SHOW_SCR | R1_SHOW_SP ) )
+    {
+      bClock = true;
+      byA12 = ( PPU_R0 & R0_BG_ADDR ) != 0;
+    }
+    else
+    {
+      const BYTE byNew = ( PPU_Addr >> 12 ) & 1;
+      bClock = byNew && !byA12;
+      byA12 = byNew;
+    }
+  }
+  if ( bClock )
   {
 		if( Map4_IRQ_Present_Vbl ) {
 			Map4_IRQ_Cnt = Map4_IRQ_Latch;
@@ -254,6 +287,11 @@ void Map4_HSync()
 
 		if( Map4_IRQ_Cnt == 0 ) {
 			if( Map4_IRQ_Enable ) {
+				if( Map4_bMcAcc && !Map4_IRQ_Request ) {
+					// The handler begins that much later (4 dots, and the 2 clocks by
+					// which this core is early with a write at the end of a line)
+					g_wPassedClocks += 3;
+				}
 				Map4_IRQ_Request = 0xFF;
 			}
 			Map4_IRQ_Present = 0xFF;
