@@ -1,3 +1,9 @@
+# v3.2.4 (324)
+- PWM sound: no samples are lost between two blocks. Up to 0.4 % of them were on RP2040, which slowed the game down as much, and a line still ran over the picture about every 20 seconds
+- Overscan and the Demo / REC text: the edges and the text do not flicker any more where the display meets the line that is being drawn
+- Demo: "Loading ROM" is shown on a text screen between two games, not as a coloured bar over the picture
+
+
 # v3.2.3 (323)
 - RP2040: NTSC games keep the pace of a 60 Hz display (PAL and Dendy ones of a 50 Hz one) and draw every line just before it is shown, so no line runs over the moving picture any more. No second buffer and no added delay; a game that does not reach its full speed is shown as before
 

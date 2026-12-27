@@ -166,25 +166,27 @@ void i2s_write(const i2s_config_t *i2s_config,const int16_t *samples,const size_
 /**
  * Write samples to DMA buffer and initiate DMA transfer (non blocking)
  * i2s_config: I2S context obtained by i2s_get_default_config()
- *     sample: pointer to an array of dma_trans_count x 32 bits samples
+ *     sample: pointer to an array of dma_trans_count x 32 bits samples,
+ *             changed by the PWM output
  */
-void i2s_dma_write(i2s_config_t *i2s_config,const int16_t *samples) {
+void i2s_dma_write(i2s_config_t *i2s_config,int16_t *samples) {
+#ifdef AUDIO_PWM_PIN
+    /*
+     * PWM has no FIFO: the next block must start within one sample period
+     * (22 us) of the last sample of this one, or samples are lost and the
+     * sound, and the game with it, runs slower.  The conversion takes about
+     * three periods on RP2040, so it is done before the wait.
+     */
+    const uint32_t shift = 4u + i2s_config->volume;
+    for (uint32_t i = 0; i < i2s_config->dma_trans_count * 2u; ++i)
+        samples[i] = (int16_t)((32768 + (int32_t)samples[i]) >> shift);
+#endif
     /* Wait the completion of the previous DMA transfer */
     dma_channel_wait_for_finish_blocking(i2s_config->dma_channel);
     /* Copy samples into the DMA buffer */
 
 #ifdef AUDIO_PWM_PIN
-    /*
-     * Preserve the original PWM stream format: each 32-bit DMA word carries
-     * one converted sample in its low half.  Convert backwards in-place so
-     * the existing dma_trans_count * uint32_t buffer can temporarily hold
-     * 2 * dma_trans_count uint16_t values without overflowing.
-     */
-    uint16_t *pwm_samples = (uint16_t *)i2s_config->dma_buf;
-    for (int32_t i = (int32_t)i2s_config->dma_trans_count * 2 - 1; i >= 0; --i) {
-        pwm_samples[i] = (uint16_t)((32768 + (int32_t)samples[i]) >>
-                                    (4 + i2s_config->volume));
-    }
+    memcpy(i2s_config->dma_buf,samples,i2s_config->dma_trans_count*sizeof(int32_t));
 #else
 
     if(i2s_config->volume==0) {

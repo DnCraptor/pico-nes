@@ -187,7 +187,7 @@ static uint8_t (*screen_draw)[NES_DISP_WIDTH] = SCREEN;
 #else
 #define screen_draw SCREEN
 #endif
-uint16_t linebuffer[256];
+uint16_t linebuffer[256] __aligned(4);
 
 SETTINGS settings = {
     .version = 5,
@@ -1032,12 +1032,12 @@ static void osd_draw_line(const int line) {
     const int row = line - OSD_Y;
     const int width = (int)len * 6;
     const int x0 = (NES_DISP_WIDTH - width) / 2;
-    uint8_t *dst = screen_draw[line];
+    uint16_t *const dst = linebuffer;
     for (int x = x0 - 2; x < x0 + width + 2; ++x)
         if (x >= 0 && x < NES_DISP_WIDTH) dst[x] = 0x0F; // black
     for (unsigned c = 0; c < len; ++c) {
         uint8_t bits = font_6x8[(uint8_t)osd_text[c] * 8 + row];
-        uint8_t *p = dst + x0 + (int)c * 6;
+        uint16_t *p = dst + x0 + (int)c * 6;
         for (int gx = 0; gx < 6; ++gx, bits >>= 1)
             if (bits & 1) p[gx] = 0x30; // white
     }
@@ -1214,30 +1214,32 @@ void __not_in_flash_func(InfoNES_PreDrawLine)(int line) {
 
 /* Overscan: the edges a TV of the time hid behind its frame, where many games
    leave wrong colours while they scroll.  Pixels at the left and at the right
-   (multiples of 4), lines at the top and at the bottom. */
+   (multiples of 2), lines at the top and at the bottom. */
 #define OVERSCAN_X 16
 #define OVERSCAN_Y 8
 
 static void overscan_draw_line(const int line) {
-    volatile uint32_t *dst = (volatile uint32_t *)screen_draw[line]; // volatile: no memset call
+    volatile uint32_t *dst = (volatile uint32_t *)linebuffer; // volatile: no memset call
     const bool whole = line < OVERSCAN_Y || line >= NES_DISP_HEIGHT - OVERSCAN_Y;
-    const int words = (whole ? NES_DISP_WIDTH / 2 : OVERSCAN_X) / 4;
+    const int words = (whole ? NES_DISP_WIDTH / 2 : OVERSCAN_X) / 2;
     for (int i = 0; i < words; ++i) {
-        dst[i] = 0x0F0F0F0Fu; // black
-        dst[NES_DISP_WIDTH / 4 - 1 - i] = 0x0F0F0F0Fu;
+        dst[i] = 0x000F000Fu; // black
+        dst[NES_DISP_WIDTH / 2 - 1 - i] = 0x000F000Fu;
     }
 }
 
-/* What is drawn over the line now and then: in flash, RP2040 has no RAM to spare */
+/* What is drawn over the line now and then: in flash, RP2040 has no RAM to spare.
+   In the line buffer, before the line goes to the screen: the display may be at
+   this very line, and would show what is under it for a moment */
 static void __noinline draw_line_over(const int line) {
     if (settings.overscan) overscan_draw_line(line);
     osd_draw_line(line); // Demo / REC
 }
 
 void __not_in_flash_func(InfoNES_PostDrawLine)(int line) {
+    if (settings.overscan || osd_len) draw_line_over(line);
     uint8_t *const dst = screen_draw[line];
     for (int x = 0; x < NES_DISP_WIDTH; x++) dst[x] = (uint8_t)linebuffer[x];
-    if (settings.overscan || osd_len) draw_line_over(line);
 }
 
 /* The sound output paces the game, at 59.8 frames per second, and the display
@@ -2098,6 +2100,7 @@ int InfoNES_Menu() {
         }
         if (action == PENDING_DEMO_NEXT && demo_active) {
             replay_stop();
+            set_text_mode(); // the "Loading ROM" window is text: not over the game's picture
             if (demo_load_next_rom(demo_current_name)) {
                 game_running = false;
                 return 0;

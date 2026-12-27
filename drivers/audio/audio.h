@@ -53,7 +53,7 @@ i2s_config_t i2s_get_default_config(void);
 void i2s_init(i2s_config_t *i2s_config);
 void i2s_reclock(const i2s_config_t *i2s_config);
 void i2s_write(const i2s_config_t *i2s_config,const int16_t *samples,const size_t len);
-void i2s_dma_write(i2s_config_t *i2s_config,const int16_t *samples);
+void i2s_dma_write(i2s_config_t *i2s_config,int16_t *samples);
 uint32_t i2s_dma_left(const i2s_config_t *i2s_config);
 void i2s_volume(i2s_config_t *i2s_config,uint8_t volume);
 void i2s_increase_volume(i2s_config_t *i2s_config);
