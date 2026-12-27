@@ -90,6 +90,9 @@ void __time_critical_func() dma_handler_VGA() {
     }
 
     if (screen_line >= N_lines_visible) {
+#if !PICO_RP2350
+        if (screen_line == N_lines_visible) graphics_frame_us = time_us_32();
+#endif
         //заполнение цветом фона
         if (screen_line == N_lines_visible | screen_line == N_lines_visible + 3) {
             uint32_t* output_buffer_32bit = lines_pattern[2 + (screen_line & 1)];

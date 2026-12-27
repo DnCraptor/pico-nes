@@ -125,7 +125,9 @@ started this firmware) last.
 "Double buffer: ON" (RP2350, the default) shows only complete frames: no border
 between the old and the new picture runs over the screen, and NTSC games keep
 the exact pace of a 60 Hz display (PAL and Dendy ones of a 50 Hz one). The
-picture comes about 10 ms later than with OFF.
+picture comes about 10 ms later than with OFF. RP2040 has no memory for more
+buffers: there the game keeps the same pace and draws every line just before it
+is shown, always; a 50 Hz game on a 60 Hz display still shows the border.
 "Overscan: ON" blackens the edges a TV used to hide (16 pixels at the left and
 at the right, 8 lines at the top and at the bottom): many games leave columns
 of wrong colours there while they scroll. OFF by default.

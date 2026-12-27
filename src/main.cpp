@@ -1240,6 +1240,62 @@ void __not_in_flash_func(InfoNES_PostDrawLine)(int line) {
     if (settings.overscan || osd_len) draw_line_over(line);
 }
 
+/* The sound output paces the game, at 59.8 frames per second, and the display
+   has its own 60.  With one buffer the border between the old and the new
+   picture runs over the screen every few seconds, with several of them a frame
+   is shown twice then, a jerk of a scrolling picture.  So the frames of the game
+   are made as long as those of the display (by the number of samples in a line,
+   the pitch stays), and are complete PICTURE_MARGIN before the moment the video
+   driver notes.  With one buffer every line is drawn that much before it is
+   shown, and after the previous picture's line is.  A 50 Hz game on a 60 Hz
+   display, or the other way round, keeps its own pace. */
+#if PICO_RP2350
+#define PICTURE_MARGIN 2000 // us
+
+static uint32_t picture_period64(uint32_t) { return graphics_frame_period64; }
+#else
+#define PICTURE_MARGIN 4000 // us: a line may be late by this much, or early by the game's own time less this
+
+/* 64 display frames in us, counted here to keep the driver's handler in RAM short */
+static uint32_t picture_period64(const uint32_t nominal) {
+    static uint32_t last = 0, counted_from = 0, frames = 0, period64 = 0;
+    const uint32_t now = graphics_frame_us;
+    const uint32_t passed = (now - last + nominal / 2) / nominal;
+    last = now;
+    frames += passed;
+    if (passed > 4 || frames >= 64) {
+        if (passed <= 4) period64 = (now - counted_from) * 64 / frames; // else: a pause, the menu
+        counted_from = now;
+        frames = 0;
+    }
+    return period64;
+}
+#endif
+
+static void picture_sync() {
+    static bool in_step = false;
+    const int32_t nominal = g_NesRegion == NES_REGION_NTSC ? 1000000 / 60 : 1000000 / 50;
+    const int32_t period64 = (int32_t)picture_period64((uint32_t)nominal);
+    const int32_t period = period64 / 64;
+    if (period < nominal - nominal / 100 || period > nominal + nominal / 100) {
+        if (in_step) InfoNES_pAPUSetRegion();
+        in_step = false;
+        return;
+    }
+    in_step = true;
+    /* The game runs ahead of its sound and then waits for it.  This frame would
+       be complete `ahead` samples later, had the game run evenly; that is the
+       latest moment for it, and the one to keep in step. */
+    const int32_t ahead = MAX((int32_t)(sound_pos + i2s_dma_left(&i2s_config)) - (int32_t)sound_frames, 0);
+    const int32_t since = (int32_t)((time_us_32() - graphics_frame_us) % (uint32_t)period);
+    int32_t late = since + ahead * 10000 / 441 + PICTURE_MARGIN - period;
+    late %= period;
+    if (late > period / 2) late -= period;
+    if (late < -period / 2) late += period;
+    // 1/32 of the difference in a frame, 0.4 % of its length at most
+    InfoNES_pAPUSetFrameTime((unsigned)(period64 - MIN(MAX(late * 2, -4096), 4096)));
+}
+
 #if PICO_RP2350
 /* "Double buffer": a frame is drawn out of sight, and the display takes it when
    it is complete, at the start of a display frame.  So the border between the
@@ -1262,38 +1318,6 @@ static void picture_start() {
     if (screen_extra) memset(screen_extra, 0x0F, 2 * sizeof SCREEN);
     picture_show(SCREEN);
     screen_draw = screen_extra ? screen_extra : SCREEN;
-}
-
-/* The sound output paces the game, at 59.8 frames per second, and the display
-   has its own 60: every few seconds a frame would be shown twice, a jerk of a
-   scrolling picture.  So the frames of the game are made as long as those of
-   the display (by the number of samples in a line, the pitch stays), and are
-   complete PICTURE_MARGIN before the display takes them.  A 50 Hz game on a
-   60 Hz display, or the other way round, keeps its own pace. */
-#define PICTURE_MARGIN 2000 // us
-
-static void picture_sync() {
-    static bool in_step = false;
-    const int32_t period64 = (int32_t)graphics_frame_period64;
-    const int32_t nominal64 = 64000000 / (g_NesRegion == NES_REGION_NTSC ? 60 : 50);
-    if (period64 < nominal64 - nominal64 / 100 || period64 > nominal64 + nominal64 / 100) {
-        if (in_step) InfoNES_pAPUSetRegion();
-        in_step = false;
-        return;
-    }
-    in_step = true;
-    /* The game runs ahead of its sound and then waits for it.  This frame would
-       be complete `ahead` samples later, had the game run evenly; that is the
-       latest moment for it, and the one to keep in step. */
-    const int32_t ahead = MAX((int32_t)(sound_pos + i2s_dma_left(&i2s_config)) - (int32_t)sound_frames, 0);
-    const int32_t period = period64 / 64;
-    const int32_t since_start = (int32_t)((time_us_32() - graphics_frame_us) % (uint32_t)period);
-    int32_t late = since_start + ahead * 10000 / 441 + PICTURE_MARGIN - period;
-    late %= period;
-    if (late > period / 2) late -= period;
-    if (late < -period / 2) late += period;
-    // 1/32 of the difference in a frame, 0.4 % of its length at most
-    InfoNES_pAPUSetFrameTime((unsigned)(period64 - MIN(MAX(late * 2, -4096), 4096)));
 }
 
 /* A frame of the game is complete */
@@ -3200,6 +3224,8 @@ int InfoNES_LoadFrame() {
     frames++;
 #if PICO_RP2350
     picture_ready();
+#else
+    picture_sync();
 #endif
 
     return 0;

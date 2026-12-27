@@ -1,13 +1,14 @@
 #include "graphics.h"
 #include <string.h>
 
+volatile uint32_t graphics_frame_us;
+
 #if PICO_RP2350
 #include "pico.h"
 #include "hardware/sync.h"
 #include "hardware/timer.h"
 
 uint8_t *volatile graphics_shown_buffer;
-volatile uint32_t graphics_frame_us;
 volatile uint32_t graphics_frame_period64;
 
 uint8_t *__not_in_flash_func(graphics_frame_start)(uint8_t *const volatile *next) {

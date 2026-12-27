@@ -305,6 +305,9 @@ void __inline __scratch_y("refresh_lcd") refresh_lcd() {
             while (--i) {
                st7789_lcd_put_pixel(pio, sm, palette[*bitmap++]);
             }
+#if !PICO_RP2350
+            graphics_frame_us = time_us_32();
+#endif
             stop_pixels();
         }
     }

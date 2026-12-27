@@ -455,6 +455,9 @@ static void __scratch_x("tv_main_loop") main_video_loopTV() {
                     break;
             }
 
+#if !PICO_RP2350
+            if (y == 240) graphics_frame_us = time_us_32();
+#endif
             if (y >= 240 || y < 0 || input_buffer == NULL) {
                 //вне изображения
                 memset(output_buffer, v_mode.NO_SYNC_TMPL, v_mode.H_len - v_mode.begin_img_shx);

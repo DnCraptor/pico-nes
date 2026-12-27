@@ -1,3 +1,7 @@
+# v3.2.3 (323)
+- RP2040: NTSC games keep the pace of a 60 Hz display (PAL and Dendy ones of a 50 Hz one) and draw every line just before it is shown, so no line runs over the moving picture any more. No second buffer and no added delay; a game that does not reach its full speed is shown as before
+
+
 # v3.2.2 (322)
 - Menu, RP2350: Double buffer ON / OFF, ON by default. Only complete frames are shown and the game keeps the pace of the display, so no line runs over the moving picture any more; the picture comes about 10 ms later than with OFF
 

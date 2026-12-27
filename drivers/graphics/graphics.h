@@ -79,13 +79,18 @@ void clrScr(uint8_t color);
 /* After a clk_sys change (the Clocks menu): the video PIO dividers */
 void adjust_clk(void);
 
+/* time_us_32() of the moment a frame of the game must be complete for, set by the
+   video driver once per picture.  RP2350: the start of the display frame, below.
+   RP2040: the last line of the picture has been shown; the only buffer is drawn
+   while it is shown, a little ahead of the display. */
+extern volatile uint32_t graphics_frame_us;
+
 #if PICO_RP2350
 /* The picture buffer may change at every frame ("Double buffer").  A video
    driver calls graphics_frame_start() before the first line of its frame, with
    the address of the pointer graphics_set_buffer() sets, and shows the buffer
    it gets to the end of the frame. */
 extern uint8_t *volatile graphics_shown_buffer;    // on the screen now
-extern volatile uint32_t graphics_frame_us;        // time_us_32() of its start
 extern volatile uint32_t graphics_frame_period64;  // 64 frames in us; no value yet: far from any real one
 uint8_t *graphics_frame_start(uint8_t *const volatile *next);
 #endif

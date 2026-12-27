@@ -180,6 +180,7 @@ static void __scratch_y("hdmi_driver") dma_handler_HDMI() {
     if (line == 0) picture = graphics_frame_start(&graphics_buffer);
 #else
 #define picture graphics_buffer
+    if (line == 480) graphics_frame_us = time_us_32();
 #endif
 
     if ((line & 1) == 0) return;

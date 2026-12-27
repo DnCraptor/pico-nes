@@ -927,6 +927,9 @@ static bool __time_critical_func(video_timer_callbackTV)(repeating_timer_t* rt) 
                     break;
             }
 
+#if !PICO_RP2350
+            if (y == 240) graphics_frame_us = time_us_32();
+#endif
             if ((y >= 240) || (y < 0) || (input_buffer == NULL)) {
                 //вне изображения
                 fast_memset(output_buffer8, video_mode.LVL_BLACK_TMPL, video_mode.img_W);
