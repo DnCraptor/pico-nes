@@ -22,7 +22,9 @@ DWORD Map90_Value2;
 
 BYTE Map90_IRQ_Enable;
 BYTE Map90_IRQ_Cnt;
-BYTE Map90_IRQ_Latch;
+BYTE Map90_IRQ_Xor; // $C006
+
+extern int g_wPassedClocks; // K6502.cpp
 
 /*-------------------------------------------------------------------*/
 /*  Initialize Mapper 90                                             */
@@ -75,7 +77,7 @@ void Map90_Init()
 
   /* Initialize IRQ Registers */
   Map90_IRQ_Cnt = 0;
-  Map90_IRQ_Latch = 0;
+  Map90_IRQ_Xor = 0;
   Map90_IRQ_Enable = 0;
 
   for ( BYTE byPage = 0; byPage < 4; byPage++ )
@@ -195,8 +197,11 @@ void Map90_Write( WORD wAddr, BYTE byData )
       break;
 
     case 0xc005:
-      Map90_IRQ_Cnt = byData;
-      Map90_IRQ_Latch = byData;
+      Map90_IRQ_Cnt = byData ^ Map90_IRQ_Xor;
+      break;
+
+    case 0xc006: // Mortal Kombat II: another value for each arena
+      Map90_IRQ_Xor = byData;
       break;
 
     case 0xd000:
@@ -231,14 +236,19 @@ void Map90_HSync()
  *  Callback at HSync
  *
  */
-  // The counter goes down in each line that is fetched, the one before the
-  // picture included, and raises the IRQ when it passes 0
-  if ( ( PPU_Scanline <= 239 || PPU_Scanline == SCAN_VBLANK_END ) &&
+  // While it is enabled, the counter goes down in each line that is fetched, the
+  // one before the picture included, and raises the IRQ when it passes 0
+  if ( Map90_IRQ_Enable &&
+       ( PPU_Scanline <= 239 || PPU_Scanline == SCAN_VBLANK_END ) &&
        PPU_R1 & ( R1_SHOW_SCR | R1_SHOW_SP ) )
   {
-    if ( Map90_IRQ_Cnt-- == 0 && Map90_IRQ_Enable )
+    if ( Map90_IRQ_Cnt-- == 0 )
     {
       IRQ_REQ;
+      // Mortal Kombat II changes the CHR banks in the last quarter of a line.
+      // A line is drawn whole here, at its end: a little later, and that line
+      // keeps the graphics it has on the console in its other three quarters
+      g_wPassedClocks += 12;
     }
   }
 }

@@ -83,7 +83,7 @@ const struct MapperState_tag MapperStateTable[] = {
     S(90, Map90_Nam_Low_Reg), S(90, Map90_Nam_High_Reg), S(90, Map90_Prg_Bank_Size),
     S(90, Map90_Prg_Bank_6000), S(90, Map90_Prg_Bank_E000), S(90, Map90_Chr_Bank_Size),
     S(90, Map90_Mirror_Mode), S(90, Map90_Mirror_Type), S(90, Map90_Value1),
-    S(90, Map90_Value2), S(90, Map90_IRQ_Enable), S(90, Map90_IRQ_Cnt), S(90, Map90_IRQ_Latch),
+    S(90, Map90_Value2), S(90, Map90_IRQ_Enable), S(90, Map90_IRQ_Cnt), S(90, Map90_IRQ_Xor),
     S(95, Map95_Regs), S(95, Map95_Prg0), S(95, Map95_Prg1), S(95, Map95_Chr01),
     S(95, Map95_Chr23), S(95, Map95_Chr4), S(95, Map95_Chr5), S(95, Map95_Chr6),
     S(95, Map95_Chr7),
