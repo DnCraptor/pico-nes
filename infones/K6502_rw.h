@@ -21,6 +21,8 @@
 #include <pico.h>
 #include <stdio.h>
 
+extern int g_wPassedClocks; // K6502.cpp
+
 /*===================================================================*/
 /*                                                                   */
 /*            K6502_ReadZp() : Reading from the zero page            */
@@ -391,7 +393,8 @@ static inline void __not_in_flash_func(K6502_Write)(WORD wAddr, BYTE byData)
       break;
 
     case 0x14: /* 0x4014 */
-      // Sprite DMA
+      // Sprite DMA: it stops the CPU
+      g_wPassedClocks += 513;
       switch (byData >> 5)
       {
       case 0x0: /* RAM */

@@ -1,3 +1,10 @@
+# v3.2.0 (320)
+- Sprite DMA takes its 513 CPU clocks, and the V-Blank and sprite 0 hit flags change at the right moment of the line (Adventure Island II: the island and the left leaves of the title palm did not move with the palm)
+- No NMI from sprite 0 hit any more: the bit was taken from the PPU master / slave select (The Addams Family - Pugsley's Scavenger Hunt: the game hung after the start)
+- A line is 113 2/3 CPU clocks, not 114, and a horizontal scroll change applies to a whole line (Pugsley's Scavenger Hunt: no more broken lines in the waving title)
+- The left 8 pixels: hiding the sprites there no longer hides the background
+
+
 # v3.1.9 (319)
 - MMC5: the scanline IRQ comes at the start of its line, not a line later (Castlevania III: the game crashed during the intro, its last pictures were scrambled)
 - UNROM 512 (mapper 30, 32 KB CHR-RAM) on RP2040 too; 32 KB of RAM freed on RP2350

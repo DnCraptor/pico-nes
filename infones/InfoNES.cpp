@@ -214,6 +214,7 @@ BYTE PPU_R7;
 BYTE PPU_Scr_H_Byte;
 // BYTE PPU_Scr_H_Byte_Next;
 BYTE PPU_Scr_H_Bit;
+BYTE PPU_Scr_H_Fine; // of the line being drawn
 // BYTE PPU_Scr_H_Bit_Next;
 
 /* PPU Address */
@@ -679,7 +680,7 @@ void InfoNES_SetupPPU()
   // PPU_Scr_V = PPU_Scr_V_Next = PPU_Scr_V_Byte = PPU_Scr_V_Byte_Next = PPU_Scr_V_Bit = PPU_Scr_V_Bit_Next = 0;
   // PPU_Scr_H = PPU_Scr_H_Next = PPU_Scr_H_Byte = PPU_Scr_H_Byte_Next = PPU_Scr_H_Bit = PPU_Scr_H_Bit_Next = 0;
   // PPU_Scr_V_Byte = PPU_Scr_V_Bit = 0;
-  PPU_Scr_H_Byte = PPU_Scr_H_Bit = 0;
+  PPU_Scr_H_Byte = PPU_Scr_H_Bit = PPU_Scr_H_Fine = 0;
 
   // Reset PPU address
   PPU_Addr = 0;
@@ -788,6 +789,29 @@ bool InfoNES_Main(bool skip_fb)
 #define STEP_AFTER_DRAW 8
 #define STEP_AFTER_SCROLL 4
 
+/* The clocks from that H-Sync to dot 0 of the line (81 dots), and to the middle
+ * of its picture.  V-Blank and its NMI begin at dot 1.  The fine X scroll acts at
+ * once, the coarse one from the next line: a write in the second half of a line
+ * is meant for the next one, so the fine X of a line is the one at its middle. */
+#define STEP_TO_DOT0 27
+#define STEP_TO_MIDDLE (STEP_TO_DOT0 + 43)
+
+/* The clocks of the present line: 113 2/3 (NTSC, Dendy) or 106 9/16 (PAL) on
+ * average, or raster effects timed by the CPU drift down the picture */
+static WORD nStepLine;
+
+static void __not_in_flash_func(InfoNES_NextLineClocks)()
+{
+  static BYTE byPart = 0; // in 1/48 of a clock
+  nStepLine = STEP_PER_SCANLINE - 1;
+  byPart += g_NesRegion == NES_REGION_PAL ? 27 : 32;
+  if (byPart >= 48)
+  {
+    byPart -= 48;
+    ++nStepLine;
+  }
+}
+
 /*===================================================================*/
 /*                                                                   */
 /*              InfoNES_RenderLine() : Render a scanline             */
@@ -843,11 +867,17 @@ static void __not_in_flash_func(InfoNES_NextLineAddr)()
 /*===================================================================*/
 static void __not_in_flash_func(InfoNES_StepVisible)(int nFrom, const int nTo)
 {
-  const int nDraw = STEP_PER_SCANLINE - STEP_AFTER_DRAW;
-  const int nScroll = STEP_PER_SCANLINE - STEP_AFTER_SCROLL;
+  const int nDraw = nStepLine - STEP_AFTER_DRAW;
+  const int nScroll = nStepLine - STEP_AFTER_SCROLL;
 
   K6502_Step(0); // interrupts: only here, not in the parts below
 
+  if (nFrom <= STEP_TO_MIDDLE && STEP_TO_MIDDLE < nTo)
+  {
+    K6502_StepMore(STEP_TO_MIDDLE - nFrom);
+    PPU_Scr_H_Fine = PPU_Scr_H_Bit;
+    nFrom = STEP_TO_MIDDLE;
+  }
   if (nFrom <= nDraw && nDraw < nTo)
   {
     K6502_StepMore(nDraw - nFrom);
@@ -883,16 +913,43 @@ bool __not_in_flash_func(InfoNES_Cycle)()
   // Emulation loop
   for (;;)
   {
-    if (PPU_ScanTable[PPU_Scanline] != SCAN_ON_SCREEN)
+    InfoNES_NextLineClocks();
+
+    if (PPU_Scanline == SCAN_VBLANK_START || PPU_Scanline == SCAN_VBLANK_END)
+    {
+      K6502_Step(STEP_TO_DOT0);
+
+      if (PPU_Scanline == SCAN_VBLANK_END)
+      {
+        // The line before the picture: reset a PPU status
+        PPU_R2 = 0;
+      }
+      else
+      {
+        // Set a V-Blank flag
+        PPU_R2 |= R2_IN_VBLANK;
+
+        // NMI on V-Blank
+        if (PPU_R0 & R0_NMI_VB)
+          NMI_REQ;
+      }
+
+      K6502_Step(nStepLine - STEP_TO_DOT0);
+    }
+    else if (PPU_ScanTable[PPU_Scanline] != SCAN_ON_SCREEN)
     {
       // Execute instructions
-      K6502_Step(STEP_PER_SCANLINE);
+      K6502_Step(nStepLine);
     }
     // Set a flag if a scanning line is a hit in the sprite #0
     else if (SpriteJustHit == PPU_Scanline)
     {
-      // # of Steps to execute before sprite #0 hit
-      int nStep = SPRRAM[SPR_X] * STEP_PER_SCANLINE / NES_DISP_WIDTH;
+      // # of Steps to execute before sprite #0 hit: the step begins 81 dots before
+      // dot 0, and there is no hit in the left 8 pixels if anything is clipped there
+      int nHitX = SPRRAM[SPR_X];
+      if (nHitX < 8 && (PPU_R1 & (R1_CLIP_BG | R1_CLIP_SP)) != (R1_CLIP_BG | R1_CLIP_SP))
+        nHitX = 8;
+      int nStep = (81 + nHitX) * nStepLine / 341;
 
       // Execute instructions
       InfoNES_StepVisible(0, nStep);
@@ -901,17 +958,13 @@ bool __not_in_flash_func(InfoNES_Cycle)()
       if ((PPU_R1 & R1_SHOW_SP) && (PPU_R1 & R1_SHOW_SCR))
         PPU_R2 |= R2_HIT_SP;
 
-      // NMI is required if there is necessity
-      if ((PPU_R0 & R0_NMI_SP) && (PPU_R1 & R1_SHOW_SP))
-        NMI_REQ;
-
       // Execute instructions
-      InfoNES_StepVisible(nStep, STEP_PER_SCANLINE);
+      InfoNES_StepVisible(nStep, nStepLine);
     }
     else
     {
       // Execute instructions
-      InfoNES_StepVisible(0, STEP_PER_SCANLINE);
+      InfoNES_StepVisible(0, nStepLine);
     }
 
     // Dendy: NTSC-speed CPU in a 312-line frame, so the APU frame sequencer
@@ -919,7 +972,7 @@ bool __not_in_flash_func(InfoNES_Cycle)()
     if (g_NesRegion == NES_REGION_DENDY)
     {
       static DWORD dwApuFrameStep = 0;
-      dwApuFrameStep += STEP_PER_SCANLINE;
+      dwApuFrameStep += nStepLine;
       if (dwApuFrameStep >= STEP_PER_FRAME)
       {
         dwApuFrameStep -= STEP_PER_FRAME;
@@ -928,7 +981,7 @@ bool __not_in_flash_func(InfoNES_Cycle)()
     }
 
     // Frame IRQ in H-Sync
-    FrameStep += STEP_PER_SCANLINE;
+    FrameStep += nStepLine;
     if (FrameStep > STEP_PER_FRAME && FrameIRQ_Enable)
     {
       FrameStep %= STEP_PER_FRAME;
@@ -1001,9 +1054,6 @@ int __not_in_flash_func(InfoNES_HSync)()
   switch (nScanCase)
   {
   case SCAN_TOP_OFF_SCREEN:
-    // Reset a PPU status
-    PPU_R2 = 0;
-
     // Set up a character data
     if (NesHeader.byVRomSize == 0 && FrameCnt == 0)
       InfoNES_SetupChr();
@@ -1031,10 +1081,6 @@ int __not_in_flash_func(InfoNES_HSync)()
     // FrameCnt + 1
     FrameCnt = (FrameCnt >= FrameSkip) ? 0 : FrameCnt + 1;
 
-    // Set a V-Blank flag
-    PPU_R2 |= R2_IN_VBLANK;
-    // printf("vb : pc %04x, r2 %02x\n", PC, PPU_R2);
-
     // Reset latch flag
     // PPU_Latch_Flag = 0;
 
@@ -1048,13 +1094,6 @@ int __not_in_flash_func(InfoNES_HSync)()
 
     // Get the condition of the joypad
     InfoNES_PadState(&PAD1_Latch, &PAD2_Latch, &PAD_System);
-
-    // NMI on V-Blank
-    if (PPU_R0 & R0_NMI_VB)
-    {
-      //      printf("nmi %04x %02x\n", PC, PPU_R0);
-      NMI_REQ;
-    }
 
     // Exit an emulation if a QUIT button is pushed
     if (PAD_PUSH(PAD_System, PAD_SYS_QUIT))
@@ -1198,13 +1237,13 @@ void __not_in_flash_func(InfoNES_DrawLine)()
 #if 0
     pPalTbl = &PalTable[(((pAttrBase[nX >> 2] >> ((nX & 2) + nY4)) & 3) << 2)];
 
-    for (nIdx = PPU_Scr_H_Bit; nIdx < 8; ++nIdx)
+    for (nIdx = PPU_Scr_H_Fine; nIdx < 8; ++nIdx)
     {
       *(pPoint++) = pPalTbl[pbyChrData[nIdx]];
     }
 #else
     {
-      pPoint += 8 - PPU_Scr_H_Bit;
+      pPoint += 8 - PPU_Scr_H_Fine;
 
       const auto pal = &PalTable[(((pAttrBase[nX >> 2] >> ((nX & 2) + nY4)) & 3) << 2)];
       const int ch = *pbyNameTable;
@@ -1215,7 +1254,7 @@ void __not_in_flash_func(InfoNES_DrawLine)()
       const auto pl1 = data[8];
       const auto pat0 = (pl0 & 0x55) | ((pl1 << 1) & 0xaa);
       const auto pat1 = ((pl0 >> 1) & 0x55) | (pl1 & 0xaa);
-      switch (PPU_Scr_H_Bit)
+      switch (PPU_Scr_H_Fine)
       {
       case 0:
         pPoint[-8] = pal[(pat1 >> 6) & 3];
@@ -1346,7 +1385,7 @@ void __not_in_flash_func(InfoNES_DrawLine)()
 #if 0
     pbyChrData = PPU_BG_Base + (*pbyNameTable << 6) + nYBit;
     pPalTbl = &PalTable[(((pAttrBase[nX >> 2] >> ((nX & 2) + nY4)) & 3) << 2)];
-    for (nIdx = 0; nIdx < PPU_Scr_H_Bit; ++nIdx)
+    for (nIdx = 0; nIdx < PPU_Scr_H_Fine; ++nIdx)
     {
       pPoint[nIdx] = pPalTbl[pbyChrData[nIdx]];
     }
@@ -1362,7 +1401,7 @@ void __not_in_flash_func(InfoNES_DrawLine)()
       const auto pat0 = (pl0 & 0x55) | ((pl1 << 1) & 0xaa);
       const auto pat1 = ((pl0 >> 1) & 0x55) | (pl1 & 0xaa);
       //      const auto [pat0, pat1] = getPatBG(ch);
-      switch (PPU_Scr_H_Bit)
+      switch (PPU_Scr_H_Fine)
       {
       case 8:
         pPoint[7] = pal[(pat0 >> 0) & 3];
@@ -1384,7 +1423,7 @@ void __not_in_flash_func(InfoNES_DrawLine)()
         break;
       }
 
-      //      pPoint += PPU_Scr_H_Bit;
+      //      pPoint += PPU_Scr_H_Fine;
     }
 #endif
 
@@ -1626,9 +1665,19 @@ void __not_in_flash_func(InfoNES_DrawLine)()
 #endif
     }
 
+    /*-------------------------------------------------------------------*/
+    /*  Sprite Clipping                                                  */
+    /*-------------------------------------------------------------------*/
+    if (!(PPU_R1 & R1_CLIP_SP))
+    {
+      // the sprites only: the background has its own flag
+      for (int i = 0; i < 8; ++i)
+        pSprBuf[i] = 0;
+    }
+
     // Rendering sprite
     pPoint = WorkLine;
-    //   pPoint -= (NES_DISP_WIDTH - PPU_Scr_H_Bit);
+    //   pPoint -= (NES_DISP_WIDTH - PPU_Scr_H_Fine);
 
 #if 1
     compositeSprite(PalTable + 0x10, pSprBuf, pPoint);
@@ -1666,20 +1715,6 @@ void __not_in_flash_func(InfoNES_DrawLine)()
     }
 #endif
 
-    /*-------------------------------------------------------------------*/
-    /*  Sprite Clipping                                                  */
-    /*-------------------------------------------------------------------*/
-    if (!(PPU_R1 & R1_CLIP_SP))
-    {
-      WORD *pPointTop;
-
-      // pPointTop = &WorkFrame[PPU_Scanline * NES_DISP_WIDTH];
-      pPointTop = WorkLine;
-      // left 8 pixels clipped: backdrop colour, not palette index 0 (grey)
-      for (int i = 0; i < 8; ++i)
-        pPointTop[i] = PalTable[0];
-    }
-
     if (nSprCnt >= 8)
       PPU_R2 |= R2_MAX_SP; // Set a flag of maximum sprites on scanline
 
@@ -1691,7 +1726,7 @@ void __not_in_flash_func(InfoNES_DrawLine)()
 /* InfoNES_GetSprHitY() : Get a position of scanline hits sprite #0  */
 /*                                                                   */
 /*===================================================================*/
-void __not_in_flash_func(InfoNES_GetSprHitY)()
+void InfoNES_GetSprHitY() // once a frame: not worth the RAM
 {
   /*
    * Get a position of scanline hits sprite #0
@@ -1885,7 +1920,7 @@ extern BYTE SP; extern BYTE F; extern BYTE A; extern BYTE X; extern BYTE Y;
 
 extern BYTE IRQ_Wiring;
 extern BYTE NMI_Wiring;
-extern WORD g_wPassedClocks;
+extern int g_wPassedClocks;
 extern BYTE g_byTestTable[ 256 ];
 
 extern struct value_table_tag g_ASLTable[ 256 ];
