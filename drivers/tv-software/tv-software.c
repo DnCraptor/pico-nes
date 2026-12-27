@@ -495,7 +495,11 @@ static bool __time_critical_func(video_timer_callbackTV)(repeating_timer_t* rt) 
         if (line_active >= video_mode.N_lines) {
             line_active = 0;
             frame_i++;
+#if PICO_RP2350
+            input_buffer = graphics_frame_start(&graphics_buffer.data);
+#else
             input_buffer = graphics_buffer.data;
+#endif
         }
 
         lines_buf_inx = (lines_buf_inx + 1) % N_LINE_BUF;

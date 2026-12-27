@@ -175,6 +175,13 @@ static void __scratch_y("hdmi_driver") dma_handler_HDMI() {
 
     line = line >= 524 ? 0 : line + 1;
 
+#if PICO_RP2350
+    static uint8_t* picture = NULL; // one buffer for the whole frame
+    if (line == 0) picture = graphics_frame_start(&graphics_buffer);
+#else
+#define picture graphics_buffer
+#endif
+
     if ((line & 1) == 0) return;
 
     inx_buf_dma++;
@@ -182,7 +189,7 @@ static void __scratch_y("hdmi_driver") dma_handler_HDMI() {
 
     uint8_t* activ_buf = (uint8_t *)dma_lines[inx_buf_dma & 1];
 
-    if (graphics_buffer && line < 480 ) {
+    if (picture && line < 480 ) {
         //область изображения
         register uint8_t* output_buffer = activ_buf + 72; //для выравнивания синхры;
         register int y = line / 2;
@@ -205,7 +212,7 @@ static void __scratch_y("hdmi_driver") dma_handler_HDMI() {
                 }
 
             //рисуем сам видеобуфер+пространство справа
-                register uint8_t* input_buffer = &graphics_buffer[(y - shift_y) * graphics_buffer_width];
+                register uint8_t* input_buffer = &picture[(y - shift_y) * graphics_buffer_width];
                 register uint8_t* input_buffer_end = input_buffer + graphics_buffer_width;
                 if (shift_x < 0) input_buffer -= shift_x;
 
@@ -243,7 +250,7 @@ static void __scratch_y("hdmi_driver") dma_handler_HDMI() {
                 break;
             }
             default: {
-                register uint8_t* input_buffer = &graphics_buffer[(line / 2) * SCREEN_WIDTH];
+                register uint8_t* input_buffer = &picture[(line / 2) * SCREEN_WIDTH];
                 for (int i = SCREEN_WIDTH; i--;) {
                     uint8_t i_color = *input_buffer++;
                     i_color = (i_color & 0xf0) == 0xf0 ? 255 : i_color;

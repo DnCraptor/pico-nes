@@ -292,7 +292,11 @@ void __inline __scratch_y("refresh_lcd") refresh_lcd() {
             stop_pixels();
             break;
         case GRAPHICSMODE_DEFAULT: {
+#if PICO_RP2350
+            const uint8_t* bitmap = graphics_frame_start(&graphics_buffer);
+#else
             const uint8_t* bitmap = graphics_buffer;
+#endif
             lcd_set_window(graphics_buffer_shift_x, graphics_buffer_shift_y, graphics_buffer_width,
                            graphics_buffer_height);
             uint32_t i = graphics_buffer_width * graphics_buffer_height;

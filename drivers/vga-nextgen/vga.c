@@ -82,7 +82,11 @@ void __time_critical_func() dma_handler_VGA() {
     if (screen_line == N_lines_total) {
         screen_line = 0;
         frame_number++;
+#if PICO_RP2350
+        input_buffer = graphics_frame_start(&graphics_buffer);
+#else
         input_buffer = graphics_buffer;
+#endif
     }
 
     if (screen_line >= N_lines_visible) {

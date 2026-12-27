@@ -29,6 +29,7 @@
 
 #include <InfoNES.h>
 #include <InfoNES_System.h>
+#include <InfoNES_pAPU.h>
 
 #include "InfoNES_Mapper.h"
 
@@ -180,6 +181,12 @@ struct semaphore vga_start_semaphore;
 // set by the render core once text/graphics buffers are attached to the video driver
 static volatile bool render_ready = false;
 alignas(8) uint8_t SCREEN[NES_DISP_HEIGHT][NES_DISP_WIDTH]; // 61440 bytes
+#if PICO_RP2350
+// the buffer the game draws in ("Double buffer", see picture_ready())
+static uint8_t (*screen_draw)[NES_DISP_WIDTH] = SCREEN;
+#else
+#define screen_draw SCREEN
+#endif
 uint16_t linebuffer[256];
 
 SETTINGS settings = {
@@ -205,7 +212,8 @@ SETTINGS settings = {
     .custom_base = 0,
     .custom_hue = 0,
     .custom_sat = 100,
-    .overscan = 0
+    .overscan = 0,
+    .double_buffer = 1
 };
 
 /* Ctrl+Alt+Del, Ctrl+Home, Hard Reset and the UF2 handoff take the same
@@ -1024,7 +1032,7 @@ static void osd_draw_line(const int line) {
     const int row = line - OSD_Y;
     const int width = (int)len * 6;
     const int x0 = (NES_DISP_WIDTH - width) / 2;
-    uint8_t *dst = SCREEN[line];
+    uint8_t *dst = screen_draw[line];
     for (int x = x0 - 2; x < x0 + width + 2; ++x)
         if (x >= 0 && x < NES_DISP_WIDTH) dst[x] = 0x0F; // black
     for (unsigned c = 0; c < len; ++c) {
@@ -1211,7 +1219,7 @@ void __not_in_flash_func(InfoNES_PreDrawLine)(int line) {
 #define OVERSCAN_Y 8
 
 static void overscan_draw_line(const int line) {
-    volatile uint32_t *dst = (volatile uint32_t *)SCREEN[line]; // volatile: no memset call
+    volatile uint32_t *dst = (volatile uint32_t *)screen_draw[line]; // volatile: no memset call
     const bool whole = line < OVERSCAN_Y || line >= NES_DISP_HEIGHT - OVERSCAN_Y;
     const int words = (whole ? NES_DISP_WIDTH / 2 : OVERSCAN_X) / 4;
     for (int i = 0; i < words; ++i) {
@@ -1227,8 +1235,96 @@ static void __noinline draw_line_over(const int line) {
 }
 
 void __not_in_flash_func(InfoNES_PostDrawLine)(int line) {
-    for (int x = 0; x < NES_DISP_WIDTH; x++) SCREEN[line][x] = (uint8_t)linebuffer[x];
+    uint8_t *const dst = screen_draw[line];
+    for (int x = 0; x < NES_DISP_WIDTH; x++) dst[x] = (uint8_t)linebuffer[x];
     if (settings.overscan || osd_len) draw_line_over(line);
+}
+
+#if PICO_RP2350
+/* "Double buffer": a frame is drawn out of sight, and the display takes it when
+   it is complete, at the start of a display frame.  So the border between the
+   old and the new picture does not run over the screen.  There are three
+   buffers, for neither side to wait for the other: the one on the screen, the
+   newest complete one and the one being drawn.  SCREEN is the first of them;
+   the other two are on the heap while a game is on the screen, the browser and
+   its file editor need the heap too. */
+static uint8_t (*screen_extra)[NES_DISP_WIDTH] = nullptr;
+
+static void picture_show(uint8_t (*buffer)[NES_DISP_WIDTH]) {
+    graphics_set_buffer(&buffer[0][0], NES_DISP_WIDTH, NES_DISP_HEIGHT);
+}
+
+/* The game comes to the screen: black.  Without memory for the buffers it is
+   drawn straight on the screen, as with "Double buffer: OFF". */
+static void picture_start() {
+    if (settings.double_buffer && !screen_extra)
+        screen_extra = (uint8_t (*)[NES_DISP_WIDTH])malloc(2 * sizeof SCREEN);
+    if (screen_extra) memset(screen_extra, 0x0F, 2 * sizeof SCREEN);
+    picture_show(SCREEN);
+    screen_draw = screen_extra ? screen_extra : SCREEN;
+}
+
+/* The sound output paces the game, at 59.8 frames per second, and the display
+   has its own 60: every few seconds a frame would be shown twice, a jerk of a
+   scrolling picture.  So the frames of the game are made as long as those of
+   the display (by the number of samples in a line, the pitch stays), and are
+   complete PICTURE_MARGIN before the display takes them.  A 50 Hz game on a
+   60 Hz display, or the other way round, keeps its own pace. */
+#define PICTURE_MARGIN 2000 // us
+
+static void picture_sync() {
+    static bool in_step = false;
+    const int32_t period64 = (int32_t)graphics_frame_period64;
+    const int32_t nominal64 = 64000000 / (g_NesRegion == NES_REGION_NTSC ? 60 : 50);
+    if (period64 < nominal64 - nominal64 / 100 || period64 > nominal64 + nominal64 / 100) {
+        if (in_step) InfoNES_pAPUSetRegion();
+        in_step = false;
+        return;
+    }
+    in_step = true;
+    /* The game runs ahead of its sound and then waits for it.  This frame would
+       be complete `ahead` samples later, had the game run evenly; that is the
+       latest moment for it, and the one to keep in step. */
+    const int32_t ahead = MAX((int32_t)(sound_pos + i2s_dma_left(&i2s_config)) - (int32_t)sound_frames, 0);
+    const int32_t period = period64 / 64;
+    const int32_t since_start = (int32_t)((time_us_32() - graphics_frame_us) % (uint32_t)period);
+    int32_t late = since_start + ahead * 10000 / 441 + PICTURE_MARGIN - period;
+    late %= period;
+    if (late > period / 2) late -= period;
+    if (late < -period / 2) late += period;
+    // 1/32 of the difference in a frame, 0.4 % of its length at most
+    InfoNES_pAPUSetFrameTime((unsigned)(period64 - MIN(MAX(late * 2, -4096), 4096)));
+}
+
+/* A frame of the game is complete */
+static void picture_ready() {
+    if (!screen_extra) return;
+    auto *const ready = screen_draw;
+    picture_show(ready);
+    __dmb(); // see graphics_frame_start()
+    const uint8_t *const shown = graphics_shown_buffer;
+    for (int i = 0; i < 3; ++i) {
+        auto *const buffer = i ? screen_extra + (i - 1) * NES_DISP_HEIGHT : SCREEN;
+        if (buffer != ready && &buffer[0][0] != shown) {
+            screen_draw = buffer;
+            break;
+        }
+    }
+    picture_sync();
+}
+#endif
+
+/* The browser, the menu, a message over an empty screen: the text is in SCREEN */
+static void set_text_mode() {
+#if PICO_RP2350
+    picture_show(SCREEN);
+    screen_draw = SCREEN;
+#endif
+    graphics_set_mode(TEXTMODE_DEFAULT);
+#if PICO_RP2350
+    free(screen_extra);
+    screen_extra = nullptr;
+#endif
 }
 
 /* Renderer loop on Pico's second core: the display, and Common's keyboard,
@@ -1840,7 +1936,7 @@ static void filebrowser(const bool in_game) {
     for (;;) {
         fb_action = FB_NONE;
         replay_start_mode = REPLAY_START_NONE;
-        graphics_set_mode(TEXTMODE_DEFAULT);
+        set_text_mode();
         browser_active = true;
         ui_input_flush();
         ch_services::input = 0;
@@ -1907,6 +2003,9 @@ static void set_game_graphics_mode() {
     // HDMI: clrScr() writes text-mode spaces), so fill with black after it
     graphics_set_mode(GRAPHICSMODE_DEFAULT);
     memset(&SCREEN[0][0], 0x0F, sizeof SCREEN);
+#if PICO_RP2350
+    picture_start();
+#endif
 }
 
 // NTSC / PAL / Dendy: the menu setting, or for "Auto" the ROM header,
@@ -1929,7 +2028,7 @@ int InfoNES_Video() {
     cheat_load_result = GameGenie::LoadResult::Missing;
     game_running = false;
     if (!rom || !parseROM(reinterpret_cast<const uint8_t *>(rom))) {
-        graphics_set_mode(TEXTMODE_DEFAULT);
+        set_text_mode();
         ui_message_box("Cartridge", "Invalid or missing NES ROM", "Select a cartridge", 38, 13, 1);
         sleep_ms(1500);
         game_loaded = false;
@@ -1942,7 +2041,7 @@ int InfoNES_Video() {
     InfoNES_SetRegion(detect_nes_region());
     if (InfoNES_Reset() < 0) {
         game_genie.clear();
-        graphics_set_mode(TEXTMODE_DEFAULT);
+        set_text_mode();
         ui_message_box("Cartridge", "Unsupported mapper", "Select a cartridge", 38, 13, 1);
         sleep_ms(1500);
         nes_video_failed = true;
@@ -2064,6 +2163,7 @@ static void settings_sanitize() {
     if (settings.demo_name > 1) settings.demo_name = 1;
     if (settings.demo_timer > 1) settings.demo_timer = 1;
     if (settings.overscan > 1) settings.overscan = 0;
+    if (settings.double_buffer > 1) settings.double_buffer = 1;
     if (save_slot > 8) save_slot = 0;
 }
 
@@ -2629,7 +2729,9 @@ const MenuItem menu_items[] = {
     { "Demo name OSD:  %s", ARRAY, &settings.demo_name, nullptr, 1, { "OFF", "ON " } },
     { "Demo timer OSD: %s", ARRAY, &settings.demo_timer, nullptr, 1, { "OFF", "ON " } },
     { "Start Demo", START_DEMO, nullptr, nullptr, 0, {} },
+#if !(PICO_RP2350 && SOFTTV) // no row left for it there
     { "", NONE, nullptr, nullptr, 0, {} },
+#endif
     { "Player 1: %s", ARRAY, &settings.player_1_input, nullptr, 3, { "Keyboard ", "Gamepad 1", "Gamepad 2", "Combined " } },
     { "Player 2: %s", ARRAY, &settings.player_2_input, nullptr, 2, { "Keyboard ", "Gamepad 1", "Gamepad 2" } },
     { "Swap AB <> BA: %s", ARRAY, &settings.swap_ab, nullptr, 1, {"NO ", "YES"} },
@@ -2648,13 +2750,16 @@ const MenuItem menu_items[] = {
     { "Shift Lines: %s", ARRAY, &settings.tv_shift_lines, nullptr, 1, { "NO ", "YES" } },
     { "Shift half frame: %s", ARRAY, &settings.tv_shift_half_frame, nullptr, 1, { "NO ", "YES" } },
 #endif
+#if PICO_RP2350
+    { "Double buffer: %s", ARRAY, &settings.double_buffer, nullptr, 1, { "OFF", "ON " } },
+#endif
     { "Overscan: %s", ARRAY, &settings.overscan, nullptr, 1, { "OFF", "ON " } },
     { "NES Palette: %-9s", ARRAY, &settings.nes_palette, nullptr, NES_PALETTE_CUSTOM, { NES_PALETTE_NAMES } },
     { "", GAME_INI, nullptr, &game_ini_action, 0, {} },
     { "Timing: %s", ARRAY, &settings.nes_timing, nullptr, 3, { "Auto ", "NTSC ", "PAL  ", "Dendy" } },
     { "Game Genie", CHEATS, nullptr, nullptr, 0, {} },
     { "Clocks", CLOCKS, nullptr, nullptr, 0, {} },
-#if !SOFTTV // no row left for it there
+#if !SOFTTV && !(PICO_RP2350 && VGA) // no row left for it there
     { "", NONE, nullptr, nullptr, 0, {} },
 #endif
     { "Unlink all sticky game palettes", UNLINK_ALL, nullptr, nullptr, 0, {} },
@@ -2808,7 +2913,7 @@ int menu(bool opened_by_hotkey) {
     const bool running = game_running;
     bool exit = false;
     bool select_rom = false;
-    graphics_set_mode(TEXTMODE_DEFAULT);
+    set_text_mode();
     int current_item = 0;
     int last_visible_count = -1;
     const uint8_t palette_before[4] = { settings.nes_palette, settings.custom_base,
@@ -3093,6 +3198,9 @@ int InfoNES_LoadFrame() {
     }
     osd_update();
     frames++;
+#if PICO_RP2350
+    picture_ready();
+#endif
 
     return 0;
 }

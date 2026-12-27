@@ -204,6 +204,14 @@ void i2s_dma_write(i2s_config_t *i2s_config,const int16_t *samples) {
 }
 
 /**
+ * Samples of the last i2s_dma_write() that are not sent yet
+ * (RP2350: the top 4 bits of the register are the transfer mode)
+ */
+uint32_t i2s_dma_left(const i2s_config_t *i2s_config) {
+    return dma_channel_hw_addr(i2s_config->dma_channel)->transfer_count & 0x0fffffffu;
+}
+
+/**
  * Adjust the output volume
  * i2s_config: I2S context obtained by i2s_get_default_config()
  *     volume: desired volume between 0 (highest. volume) and 16 (lowest volume)

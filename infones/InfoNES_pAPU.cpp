@@ -1225,6 +1225,18 @@ void InfoNES_pAPUSetRegion(void)
 
 /*===================================================================*/
 /*                                                                   */
+/*   InfoNES_pAPUSetFrameTime() : length of a frame in 1/64 us       */
+/*                                                                   */
+/*===================================================================*/
+void InfoNES_pAPUSetFrameTime(unsigned int nMicroseconds64)
+{
+  // as many samples as are played in this time (until the next SetRegion);
+  // the pitch does not depend on it
+  ApuSamplesPerSync16 = (unsigned int)((uint64_t)nMicroseconds64 * ApuSampleRate * 65536 / 64000000 / (SCAN_VBLANK_END + 1));
+}
+
+/*===================================================================*/
+/*                                                                   */
 /*            InfoNES_pApuInit() : Initialize pApu                   */
 /*                                                                   */
 /*===================================================================*/

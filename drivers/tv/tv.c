@@ -178,8 +178,15 @@ static void __scratch_x("tv_main_loop") main_video_loopTV() {
         if (line_active == v_mode.N_lines) {
             line_active = 0;
             frame_i++;
+#if !PICO_RP2350
             input_buffer = graphics_buffer.data;
+#endif
         }
+#if PICO_RP2350
+        // the start of each of the two fields: 60 (50) pictures per second
+        if (line_active == 0 || line_active == v_mode.N_lines / 2)
+            input_buffer = graphics_frame_start(&graphics_buffer.data);
+#endif
 
         lines_buf_inx = (lines_buf_inx + 1) % N_LINE_BUF;
         uint8_t* output_buffer = (uint8_t *)lines_buf[lines_buf_inx];
