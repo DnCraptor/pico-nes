@@ -124,7 +124,8 @@ Hard Reset (Return to launcher when the launcher started this firmware) last.
 "Overscan: ON" blackens the edges a TV used to hide (16 pixels at the left and
 at the right, 8 lines at the top and at the bottom): many games leave columns
 of wrong colours there while they scroll. OFF by default.
-Items that need a running cartridge are grey without it. From the browser,
+Items that need a running cartridge are grey without it, "Unlink all sticky game
+palettes" is grey when no game has a linked palette. From the browser,
 Start / Play recording use the cartridge under the cursor.
 
 | Button | In-game menu |

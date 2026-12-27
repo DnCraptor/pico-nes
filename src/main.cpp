@@ -2213,28 +2213,46 @@ static bool game_ini_action() {
     return false;
 }
 
+static DIR game_ini_dir;
+
+/* the next .ini file of a game in game_ini_dir: its name is in nes_info */
+static bool next_game_ini() {
+    FILINFO &info = nes_info;
+    while (f_readdir(&game_ini_dir, &info) == FR_OK && info.fname[0]) {
+        if (info.fattrib & AM_DIR) continue;
+        const size_t len = strlen(info.fname);
+        if (len >= 5 && strcasecmp(info.fname + len - 4, ".ini") == 0) return true;
+    }
+    return false;
+}
+
+static bool any_game_ini = false; // is there anything to unlink
+
+static void find_game_ini() {
+    any_game_ini = false;
+    if (sd_mount() != FR_OK || f_opendir(&game_ini_dir, CONFIG_DIR) != FR_OK) return;
+    any_game_ini = next_game_ini();
+    f_closedir(&game_ini_dir);
+}
+
 /* "Unlink all sticky game palettes": the game .ini files are moved to
    /.config/nes/unlinked/ (kept on the card, can be moved back) */
 static unsigned unlink_all_game_palettes() {
     static const char unlinked[] = CONFIG_DIR "/unlinked";
-    static DIR dir;
-    FILINFO &info = nes_info;
+    const FILINFO &info = nes_info;
     static char from[300], to[320];
     unsigned moved = 0;
     if (sd_mount() != FR_OK) return 0;
     config_mkdirs();
     f_mkdir(unlinked);
-    if (f_opendir(&dir, CONFIG_DIR) != FR_OK) return 0;
-    while (f_readdir(&dir, &info) == FR_OK && info.fname[0]) {
-        if (info.fattrib & AM_DIR) continue;
-        const size_t len = strlen(info.fname);
-        if (len < 5 || strcasecmp(info.fname + len - 4, ".ini") != 0) continue;
+    if (f_opendir(&game_ini_dir, CONFIG_DIR) != FR_OK) return 0;
+    while (next_game_ini()) {
         snprintf(from, sizeof(from), CONFIG_DIR "/%s", info.fname);
         snprintf(to, sizeof(to), "%s/%s", unlinked, info.fname);
         f_unlink(to); // an older copy of the same game
         if (f_rename(from, to) == FR_OK) ++moved;
     }
-    f_closedir(&dir);
+    f_closedir(&game_ini_dir);
     if (game_ini_linked) {
         game_ini_linked = false;
         if (palette_from_game) palette_cfg_restore();
@@ -2655,11 +2673,13 @@ static bool menu_item_visible(const MenuItem& item) {
     return true;
 }
 
-/* the items that need the running cartridge are grey without it */
+/* the items that need the running cartridge are grey without it,
+   "Unlink all sticky game palettes" without a linked palette */
 static bool menu_item_available(const MenuItem& item, const bool running) {
     if (item.type == NONE) return false;
     if (item.type == RETURN) return running;
     if (item.type == CHEATS) return running && cheats_available;
+    if (item.type == UNLINK_ALL) return any_game_ini;
     if (item.callback == &save || item.callback == &load || item.type == GAME_INI)
         return running && game_loaded;
     if (item.type == START_RECORD || item.type == PLAY_RECORD)
@@ -2799,6 +2819,7 @@ int menu(bool opened_by_hotkey) {
         !nes_direct_boot() && // nobody to return to: the marker is a leftover
 #endif
         f_stat("/.firmware", &nes_info) == FR_OK && !(nes_info.fattrib & AM_DIR);
+    find_game_ini();
     // Consume the Start+Select combination which opened the menu. In
     // particular, releasing Enter before Backspace must NOT close it.
     bool wait_hotkey_release = opened_by_hotkey;
@@ -2940,6 +2961,7 @@ int menu(bool opened_by_hotkey) {
                             char line[TEXTMODE_COLS];
                             snprintf(line, sizeof(line), "Unlinked: %u (to " CONFIG_DIR "/unlinked)",
                                      unlink_all_game_palettes());
+                            find_game_ini();
                             while (menu_buttons() & MENU_BTN_START) sleep_ms(10);
                             menu_message(line);
                             prev_buttons = menu_buttons();
@@ -2966,7 +2988,10 @@ int menu(bool opened_by_hotkey) {
                         break;
                 }
                 if (nullptr != item->callback && activate) {
-                    if (item->type == GAME_INI) item->callback();
+                    if (item->type == GAME_INI) {
+                        item->callback();
+                        find_game_ini();
+                    }
                     else exit = item->callback();
                 }
             }

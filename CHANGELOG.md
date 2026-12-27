@@ -1,3 +1,7 @@
+# v3.2.1 (321)
+- Menu: "Unlink all sticky game palettes" is grey when no game has a linked palette
+
+
 # v3.2.0 (320)
 - Sprite DMA takes its 513 CPU clocks, and the V-Blank and sprite 0 hit flags change at the right moment of the line (Adventure Island II: the island and the left leaves of the title palm did not move with the palm)
 - No NMI from sprite 0 hit any more: the bit was taken from the PPU master / slave select (The Addams Family - Pugsley's Scavenger Hunt: the game hung after the start)
