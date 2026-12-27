@@ -905,7 +905,7 @@ int __not_in_flash_func(ApuWriteWave5)(int cycles, int event)
         ApuC5Looping = ApuEventQueue[event].data & 0x40;
         break;
       case 1:
-        ApuC5DpcmValue = (ApuEventQueue[event].data & 0x7F) >> 1;
+        ApuC5DpcmValue = ApuEventQueue[event].data & 0x7F;
         break;
       case 2:
         ApuC5CacheAddr = 0xC000 + (WORD)(ApuEventQueue[event].data << 6);
@@ -945,65 +945,64 @@ int __not_in_flash_func(ApuWriteWave5)(int cycles, int event)
 
 void __not_in_flash_func(ApuRenderingWave5)(int n)
 {
+  int event = 0;
   ApuCtrlNew = ApuCtrl;
-  ApuWriteWave5(ApuCyclesPerSample * (n + 1), 0);
 
-  if (ApuCtrlNew & 0x10)
+  // The channel plays its level ($4011) also with the DPCM off in $4015: games
+  // write samples there with the CPU, about one in a scanline
+  for (int i = 0; i < n; i++)
   {
-    for (unsigned int i = 0; i < n; i++)
+    if (event < cur_event)
+      event = ApuWriteWave5(ApuCyclesPerSample * (i + 1), event);
+
+    if ((ApuCtrlNew & 0x10) && ApuC5DmaLength)
     {
-      if (ApuC5DmaLength)
+      ApuC5Phaseacc -= ApuCycleRate;
+
+      while (ApuC5Phaseacc < 0)
       {
-        ApuC5Phaseacc -= ApuCycleRate;
-
-        while (ApuC5Phaseacc < 0)
+        ApuC5Phaseacc += ApuC5Freq;
+        if (!(ApuC5DmaLength & 7))
         {
-          ApuC5Phaseacc += ApuC5Freq;
-          if (!(ApuC5DmaLength & 7))
+          ApuC5CurByte = K6502_Read(ApuC5Address);
+          if (0xFFFF == ApuC5Address)
+            ApuC5Address = 0x8000;
+          else
+            ApuC5Address++;
+        }
+        if (!(--ApuC5DmaLength))
+        {
+          if (ApuC5Looping)
           {
-            ApuC5CurByte = K6502_Read(ApuC5Address);
-            if (0xFFFF == ApuC5Address)
-              ApuC5Address = 0x8000;
-            else
-              ApuC5Address++;
-          }
-          if (!(--ApuC5DmaLength))
-          {
-            if (ApuC5Looping)
-            {
-              ApuC5Address = ApuC5CacheAddr;
-              ApuC5DmaLength = ApuC5CacheDmaLength;
-            }
-            else
-            {
-              ApuC5Enable = 0;
-              break;
-            }
-          }
-
-          // positive delta
-          if (ApuC5CurByte & (1 << ((ApuC5DmaLength & 7) ^ 7)))
-          {
-            if (ApuC5DpcmValue < 0x3F)
-              ApuC5DpcmValue += 1;
+            ApuC5Address = ApuC5CacheAddr;
+            ApuC5DmaLength = ApuC5CacheDmaLength;
           }
           else
           {
-            // negative delta
-            if (ApuC5DpcmValue > 1)
-              ApuC5DpcmValue -= 1;
+            ApuC5Enable = 0;
+            break;
           }
         }
-      }
 
-      /* Wave Rendering */
-      wave_buffers[4][i] = ApuC5DpcmValue;
+        // positive delta
+        if (ApuC5CurByte & (1 << ((ApuC5DmaLength & 7) ^ 7)))
+        {
+          if (ApuC5DpcmValue <= 125)
+            ApuC5DpcmValue += 2;
+        }
+        else
+        {
+          // negative delta
+          if (ApuC5DpcmValue >= 2)
+            ApuC5DpcmValue -= 2;
+        }
+      }
     }
+
+    /* Wave Rendering */
+    wave_buffers[4][i] = ApuC5DpcmValue;
   }
-  else
-  {
-    memset(wave_buffers[4], 0, n << 1);
-  }
+  ApuWriteWave5(ApuCyclesPerSample * (n + 1), event);
 }
 
 /*===================================================================*/

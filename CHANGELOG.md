@@ -1,3 +1,7 @@
+# v3.2.5 (325)
+- Sound: samples that a game plays with the CPU ($4011) are heard also while the DPCM channel is off (the finishing blows and the title of Battletoads & Double Dragon were silent), at their right moment in the line and with all 7 bits
+
+
 # v3.2.4 (324)
 - PWM sound: no samples are lost between two blocks. Up to 0.4 % of them were on RP2040, which slowed the game down as much, and a line still ran over the picture about every 20 seconds
 - Overscan and the Demo / REC text: the edges and the text do not flicker any more where the display meets the line that is being drawn

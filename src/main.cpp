@@ -1193,8 +1193,8 @@ void InfoNES_SoundOutput(int samples, const BYTE* wave1, const BYTE* wave2, cons
         int w3 = *wave3++;
         int w4 = *wave4++;
         int w5 = *wave5++;
-        l = w1 * 6 + w2 * 3 + w3 * 5 + w4 * 3 * 17 + w5 * 2 * 32;
-        r = w1 * 3 + w2 * 6 + w3 * 5 + w4 * 3 * 17 + w5 * 2 * 32;
+        l = w1 * 6 + w2 * 3 + w3 * 5 + w4 * 3 * 17 + w5 * 32;
+        r = w1 * 3 + w2 * 6 + w3 * 5 + w4 * 3 * 17 + w5 * 32;
         max = MAX(l, max);
         min = MIN(l, min);
         l -= 4000;
