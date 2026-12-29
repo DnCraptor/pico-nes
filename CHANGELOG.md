@@ -54,11 +54,103 @@
 - MMC3 split screens: no more one-line stripes (Full Quiet) and no one-line jumps of the playfield (Young Indiana Jones Chronicles)
 
 
+# v3.1.7 (317)
+- Mapper 24 (VRC6): the program banks at $8000 are 16 KB (Akumajou Densetsu stayed on a blank screen)
+- Banked CHR-RAM up to 32 KB works on RP2040 too (Full Quiet did not start)
+
+
+# v3.1.6 (316)
+- ROM check: the whole mapper number is looked at, not its low half only. Some supported games were refused as "Invalid/unsupported NES ROM"
+- TV-SOFT, PAL: the picture does not jitter any more
+- RP2040 builds carry the launcher too
+
+
+# v3.1.5 (315)
+- RP2040: no more blue screen (no TV signal) at the file browser
+- RP2040 TV-SOFT: less jitter
+- Hard Reset / Return to launcher opens the browser, not the last cartridge again
+
+
+# v3.1.4 (314)
+- RP2040: no more hang at the file browser ("Reset to ROM select" and the start from the launcher)
+
+
+# v3.1.3 (313)
+- File browser, SD card, keyboards and gamepads come from pico-launcher Common: NES / SNES pads, I2C joysticks, USB keyboards and gamepads. RP2350 builds for one video output carry the launcher itself: a `.uf2` can be started from the browser
+- Recording and playing of the input of a game, Demo of a folder
+- Palettes: nine palettes of Mesen and CUSTOM; F6..F9; a palette can be linked to a game
+- Menu: a new order, Clocks (CPU, flash, voltage, PSRAM)
+- The built-in LED shows the work of the SD card and the flash
+- Save states and settings are in `/.config/nes/`; the older ones are still read
+
+
 # v3.1.2 (312)
 - Quick save / load from gamepads (both ports and USB XInput): START + DOWN saves, START + UP loads (current slot)
 - Ctrl + F1..F8 / Alt + F1..F8 now save / load once per key press (no repeated saves while held or when Ctrl / Alt is released first)
 - USB keyboard: Ctrl / Alt detection fixed, so Ctrl / Alt + Fx and Ctrl + Alt + Del work
 - README: controls section for gamepad and keyboard
+- Game Genie: cheat codes from a `.cht` file or typed in the menu
+
+
+# v3.1.1 (311)
+- Menu: Hard Reset
+- Save states: loading does not take the addresses of the graphics banks from the file any more
+- Writes to CHR-ROM are ignored, they do not get into the name tables
+- TV-SOFT: colours after a change of the TV system, a clean start of the picture
+
+
+# v3.1.0 (310)
+- TV-SOFT: the TV settings are saved
+
+
+# v3.0.9 (309)
+- Mapper 4: CHR-RAM of more than 8 KB (Full Quiet)
+
+
+# v3.0.8 (308)
+- A game starts from the browser without a reboot; the browser opens at the last selected file
+- PSRAM: no more leftovers of the previous game
+- RP2350: flash timing is kept after a game is written to the flash
+- Reading $2002 no longer changes the name table (3D Block)
+
+
+# v3.0.7 (307)
+- New mappers: 30 (RP2350), 85 (RP2350), 152, 153, 154, 155, 156, 159, 184, 190, 206, 207, 210
+- NTSC, PAL and Dendy timing: found by the ROM header and the file name, or set in the menu
+- RP2350: games are loaded into PSRAM when the board has it; the size of the flash is read from the chip
+- The screen is filled with the backdrop colour, no more grey lines and edges
+- TV-SOFT: PAL / NTSC and colour in the menu, the pixels are as wide as those of the console
+- Menu: only the items of the current video output are shown
+
+
+# v3.0.6 (306)
+- Waveshare RP2350-PiZero: HDMI, I2S and PWM sound
+- Olimex PICO-PC with RP2350
+- New mappers, RP2350: 5 (MMC5, Castlevania III) and 19 (Namco 163)
+- TFT: a hardware reset at the start, colour inversion in the menu
+- PWM sound fixed
+- File browser: PageUp, PageDown, Home, End
+
+
+# v3.0.5 (305)
+- VGA or HDMI is found at power-on, one build for both
+- Olimex RP2040-PICO-PC and Waveshare RP2040-PiZero
+
+
+# v3.0.4 (304)
+- Menu: Swap AB <> BA
+- After power-on the file browser is shown; the game in the flash starts by itself only right after it was written there
+- Overclocking adjusted
+
+
+# v3.0.3 (303)
+- Murmulator 2.0
+
+
+# v3.0.2 (302)
+- RP2350 (Raspberry Pi Pico 2)
+- Ctrl + F1..F8 saves, Alt + F1..F8 loads, Ctrl + Alt + Del resets
+- More keys of the keyboard are used
 
 
 # v3.0.0 

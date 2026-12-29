@@ -48,7 +48,47 @@ What is already in the top flash is found first:
 | Murmulator OS / MOS2 | it is kept; run the `.uf2` from the OS or by BOOTSEL |
 | something else | NES asks; without a "Yes" nothing is written |
 
-The `m1p2launcher` build carries no launcher: it is made to be started by one.
+# Builds
+
+The name of a release file is `<board>-nes-<video>-<sound>-<version>.uf2`, for
+example `m1p1-nes-VGA-HDMI-I2S-327.uf2`.
+
+| Prefix | Board | Chip | Video | Sound |
+| --- | --- | --- | --- | --- |
+| `m1p1` | Murmulator 1.x | RP2040 | VGA-HDMI, VGA, TV, TV-SOFT, TFT-ST7789, TFT-ILI9341 | I2S, PWM |
+| `m1p2` | Murmulator 1.x | RP2350 | the same | I2S, PWM |
+| `m2p1` | Murmulator 2.0 | RP2040 | VGA-HDMI, VGA, TFT-ST7789, TFT-ILI9341 | I2S, PWM |
+| `m2p2` | Murmulator 2.0 | RP2350 | the same | I2S, PWM |
+| `PCp1` | Olimex RP2040-PICO-PC | RP2040 | VGA-HDMI (HDMI only on this board) | PWM |
+| `PCp2` | Olimex RP2040-PICO-PC | RP2350 | the same | PWM |
+| `z0p2` | Waveshare RP2350-PiZero | RP2350B | VGA-HDMI (HDMI only on this board) | I2S, PWM |
+
+| Video | |
+| --- | --- |
+| VGA-HDMI | VGA or HDMI, found at power-on |
+| VGA | VGA always, nothing is looked for |
+| TV-SOFT | composite video, PAL or NTSC |
+| TV | R, G, B and sync at the line rate of a TV, for an RGB input |
+| TFT-ST7789, TFT-ILI9341 | SPI display with this controller |
+
+| Sound | |
+| --- | --- |
+| I2S | TDA1387 DAC |
+| PWM | PWM on the audio pins of the board |
+
+To build one variant, comment out `set(HDMI ON)` and `set(I2S ON)` in
+`CMakeLists.txt` (they are stronger than `-D`) and set the options:
+
+```
+cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=MinSizeRel -DLAUNCHER_FOLLOW_MAIN=OFF \
+  -DPICO_PLATFORM=rp2350 -DPICO_BOARD=murmulator2 -DHDMI=ON -DI2S=ON
+cmake --build build
+```
+
+`PICO_BOARD` is `murmulator`, `murmulator2`, `olimex-pico-pc` or `rp2350pizero`,
+`PICO_PLATFORM` is `rp2040` or `rp2350`. Video: `HDMI` (VGA-HDMI), `TV`,
+`SOFTTV`, `TFT` (ST7789), `TFT` with `ILI9341`, none of them for VGA. Without
+`I2S` the sound is PWM.
 
 # Controls
 
@@ -176,6 +216,17 @@ erased/programmed; reads through XIP leave it off.
 
 ## TODO:
 
+- [ ] Murmulator 2.0 (m2p1, m2p2): no TV and TV-SOFT builds. `TV_BASE_PIN` is
+  fixed at 6 in `drivers/tv/tv.h:8` and `drivers/tv-software/tv-software.h:8`
+  and in the same files of `launcher/`; on this board GPIO 6-13 are the SD card,
+  the PSRAM, the sound and only a part of the video, which is on GPIO 12-19.
+  They compile, but cannot work.
+- [ ] RP2040-PiZero (z0p1, `boards/rp2040pizero.h`): does not build. The
+  launcher has no profile for it (`launcher/cmake/LauncherTargets.cmake:252`,
+  called from `CMakeLists.txt:220`).
+- [ ] Olimex PICO-PC (PCp1, PCp2): the PWM sound is on GPIO 26 and 27
+  (`boards/olimex-pico-pc.h`, `AUDIO_PWM_PIN`), Murmulator OS 2 has it on GPIO
+  27 and 28 of this board. Check it on the board: one channel may be silent.
 - [ ] RP2040 builds: little RAM left (m1p1 TV-SOFT MinSizeRel: ~99 %, gcc
   13.2), the -O3 builds (Release) do not fit. A smaller CHR/mapper RAM
   layout (DRAM 40 KB, ChrBuf 32 KB) would give room.
