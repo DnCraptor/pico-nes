@@ -1,3 +1,9 @@
+# v3.3.1 (331)
+- HDMI: the text screen (file browser, menu) is sent without a single read of the flash: the font, the colours and all the code of the line handler are in RAM (the font in an unused part of the picture buffer). Before, a line could be late while the browser kept the flash busy with its redraw; such a line is dropped, and a monitor may lose the picture for a second
+- File browser: a `.uf2` is flashed also when NES was started by another loader (an older pico-launcher, Kickstart). NES asks whether to replace that loader with its own launcher, in place of the message "Started by another loader"
+- File browser: Murmulator OS that flashes the firmwares itself (0.3.7 and newer, RP2040) gets the chosen `.uf2` also when it has started NES without passing the ownership
+
+
 # v3.3.0 (330)
 - HDMI: Menu -> Clocks -> "HDMI line: Standard / Long". "Long" sends all the bits equally long, with a whole divider of the CPU clock (1 in place of 1.5 at 378 MHz), and makes the line longer to keep the same 640x480 picture at 60 Hz. For monitors that lose the picture now and then or show extra bright pixels; some monitors may refuse such a line, so Standard, as before, is the default. No picture: Ctrl+Home, or hold Select while powering on
 

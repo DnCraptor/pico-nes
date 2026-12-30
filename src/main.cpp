@@ -5,6 +5,8 @@
 #include <strings.h>
 #include <cmath>
 #include <cctype>
+#include <memory>
+#include <new>
 #include <pico/rand.h>
 
 #include "pico/multicore.h"
@@ -70,9 +72,9 @@ static bool launcher_install_failed; // reported by the browser
 #if PICO_RP2040
 /* RP2040 has no ROM boot record: direct is this image's own SDK BOOT2 in
    sector zero (an installed Resident's BOOT2 vectors to 0x10FC0100). */
-static bool nes_direct_boot() {
+static bool nes_direct_boot(const uint8_t *low = (const uint8_t *)XIP_BASE) {
     return ch_direct_boot_matches_p1((uintptr_t)&__flash_binary_start, (uintptr_t)__vectors,
-        (const uint8_t *)XIP_BASE, (uintptr_t)__ch_resident_bundle_start__,
+        low, (uintptr_t)__ch_resident_bundle_start__,
         (uintptr_t)&ch_application_menu_entry);
 }
 #else
@@ -86,11 +88,11 @@ static void nes_capture_boot_info() {
 }
 PICO_RUNTIME_INIT_FUNC_RUNTIME(nes_capture_boot_info, "00040");
 
-static bool nes_direct_boot() {
+static bool nes_direct_boot(const uint8_t *low = (const uint8_t *)__vectors) {
     return ch_direct_boot_matches(launcher_boot_info_valid, launcher_boot_info.boot_type,
         launcher_boot_info.partition, launcher_boot_info.tbyb_and_update_info,
         launcher_boot_info.reboot_params[0], (uintptr_t)&__flash_binary_start,
-        (uintptr_t)__vectors, (const uint8_t *)__vectors,
+        (uintptr_t)__vectors, low,
         (uintptr_t)__ch_resident_bundle_start__, (uintptr_t)&ch_application_menu_entry);
 }
 #endif
@@ -1802,21 +1804,87 @@ static bool firmware_message(const char *line1, const char *line2) {
     return false;
 }
 
+#if CH_EMBEDDED_RESIDENT
+/* NES was started by another loader (an older pico-launcher, Kickstart), which
+   has put its own start into the first sector of the flash.  This is that sector
+   as NES has it in its .uf2: RP2040: with our own BOOT2 (src/nes_boot2.S), as not
+   every loader keeps the original; RP2350: with our reset vector, from the copy
+   that the loader keeps to start us.  false: not such a start, leave it alone. */
+#if PICO_RP2040
+extern "C" const uint8_t nes_boot2[CH_BUNDLE_P1_BOOT2_SIZE - 4u];
+#endif
+static bool nes_own_first_sector(uint32_t *sector) {
+    auto *const bytes = (uint8_t *)sector;
+    const auto *low = (const uint8_t *)XIP_BASE;
+    memcpy(bytes, low, CH_BUNDLE_SECTOR_SIZE);
+#if PICO_RP2040
+    memcpy(bytes, nes_boot2, sizeof nes_boot2);
+    sector[sizeof nes_boot2 / 4u] = ch_bundle_boot2_crc(bytes);
+#else
+    const auto *kept = (const uint8_t *)(XIP_BASE + CH_HIGH_ZERO_OFFSET);
+    if (ch_bundle_le32(kept + CH_BUNDLE_SECTOR_SIZE - 4u) != CH_INSTALL_ARCHIVE_MAGIC ||
+        memcmp(low, kept, 4u) || memcmp(low + 8u, kept + 8u, CH_BUNDLE_SECTOR_SIZE - 12u))
+        return false;
+    sector[1] = ch_bundle_le32(kept + 4u);
+#endif
+    return nes_direct_boot(bytes);
+}
+
+/* Write it and reset: NES starts by itself, and the install order goes on as
+   after BOOTSEL.  From RAM, core1 stopped, never returns: a first sector that
+   cannot be written leaves only BOOTSEL. */
+static void __no_inline_not_in_flash_func(nes_take_boot)(const uint32_t *sector) {
+#if PICO_RP2040
+    const auto recovery = (rom_reset_usb_boot_fn)rom_func_lookup_inline(ROM_FUNC_RESET_USB_BOOT);
+#else
+    const auto recovery = (rom_reboot_fn)rom_func_lookup_inline(ROM_FUNC_REBOOT);
+#endif
+    save_and_disable_interrupts();
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        nes_flash_write_sector(0, (const uint8_t *)sector);
+        const volatile uint32_t *written = (const volatile uint32_t *)XIP_BASE;
+        uint32_t i = 0;
+        while (i < CH_BUNDLE_SECTOR_SIZE / 4u && written[i] == sector[i]) ++i;
+        if (i == CH_BUNDLE_SECTOR_SIZE / 4u) nes_safe_reset();
+    }
+#if PICO_RP2040
+    recovery(0, 0);
+#else
+    recovery(REBOOT2_FLAG_REBOOT_TYPE_BOOTSEL | REBOOT2_FLAG_NO_RETURN_ON_SUCCESS, 10, 0, 0);
+#endif
+    while (true) tight_loop_contents();
+}
+#endif
+
 /* Another firmware is flashed by the launcher's Resident from the top of the
    flash: the one that started NES, or the copy embedded in this image. */
 static bool nes_browser_firmware(void *, const char *path) {
     const uint32_t image_start = (uint32_t)(uintptr_t)&__flash_binary_start;
     const bool resident = ch_launcher_owner_valid(launcher_owner, image_start);
     uint32_t command = CH_HANDOFF_FLASH, hash;
+#if CH_EMBEDDED_RESIDENT
+    std::unique_ptr<uint32_t[]> own_sector; // set: another loader is to be replaced
+#endif
     if (!resident) {
         const ch_high_kind_t high = ch_high_identify_flash();
 #if CH_EMBEDDED_RESIDENT
         const bool direct = nes_direct_boot();
-        if (high == CH_HIGH_MOS)
+        bool os_flashes = false;
+#ifdef CH_HIGH_MOS_OWNER_MAGIC
+        // An OS that starts and flashes the firmwares itself: it gets the .uf2
+        os_flashes = high == CH_HIGH_MOS && !direct &&
+            ch_high_word((const uint8_t *)XIP_BASE + CH_HIGH_OFFSET + CH_HIGH_MOS_OWNER_OFFSET) ==
+                CH_HIGH_MOS_OWNER_MAGIC;
+#endif
+        if (high == CH_HIGH_MOS && !os_flashes)
             return firmware_message("Murmulator OS is in the top flash",
                                     direct ? "Kept. Flash this UF2 by BOOTSEL"
                                            : "Hard Reset, then run the UF2 there");
-        if (!direct) {
+        if (!direct && !os_flashes) {
+            own_sector.reset(new (std::nothrow) uint32_t[CH_BUNDLE_SECTOR_SIZE / 4u]);
+            if (!own_sector) return firmware_message("Out of memory", "No flash changes made");
+        }
+        if (own_sector && !nes_own_first_sector(own_sector.get())) {
             char detail[36];
 #if PICO_RP2040
             // the BOOT2 in sector zero: valid CRC, vectoring to another owner
@@ -1830,8 +1898,14 @@ static bool nes_browser_firmware(void *, const char *path) {
 #endif
             return firmware_message("Started by another loader", detail);
         }
-        command = CH_HANDOFF_INSTALL;
-        if (high == CH_HIGH_UNKNOWN) {
+        if (!os_flashes) command = CH_HANDOFF_INSTALL;
+        if (own_sector) {
+            if (!ch_browser_confirm("NES was started by another loader",
+                                    "Replace it with the launcher of NES?",
+                                    "Enter/START = Yes  Esc/SELECT = No"))
+                return false;
+            if (high == CH_HIGH_UNKNOWN) command = CH_HANDOFF_INSTALL_OVER; // the loader itself
+        } else if (high == CH_HIGH_UNKNOWN) {
             if (!ch_browser_confirm("Unknown data in the top flash",
                                     "Overwrite it with the launcher?",
                                     "Enter/START = Yes  Esc/SELECT = No"))
@@ -1849,15 +1923,22 @@ static bool nes_browser_firmware(void *, const char *path) {
     if (!(resident ? ch_launcher_prepare_flash(launcher_owner, image_start, path, &hash)
                    : ch_launcher_write_request(path, &hash)))
         return firmware_message("Cannot prepare UF2 request", "No flash changes made");
-    if (!resident)
+    const bool copying = command != CH_HANDOFF_FLASH;
+    if (copying)
         ui_message_box("Firmware", "Copying the launcher...", "The screen goes dark meanwhile",
                        38, 15, 1);
     if (!ch_services_sd_unmount()) {
         f_unlink(CH_HANDOFF_REQUEST_FILE);
         return firmware_message("Cannot unmount SD", "No flash changes made");
     }
-    if (!resident) sleep_ms(1000); // the message above
+    if (copying) sleep_ms(1000); // the message above
     ch_handoff_set(command, hash);
+#if CH_EMBEDDED_RESIDENT
+    if (own_sector) {
+        multicore_lockout_start_blocking();
+        nes_take_boot(own_sector.get());
+    }
+#endif
     nes_safe_reset();
     return false; // reset never returns
 }
@@ -1888,10 +1969,10 @@ static bool browser_f10_menu = false;
 #if PICO_RP2040
 /* RP2040: the browser of Common allocates ~9 KB (a page of names and its
    paths), and the emulator leaves the heap ~2 KB.  While the browser runs,
-   the screen is text and SCREEN holds only its first few KB: the rest serves
+   the screen is text and SCREEN holds only its first few KB (from 6144, 2 KB of
+   the HDMI driver's font): the rest serves
    the browser's allocations on core 0 (pico-nes 312 kept its file list
    there too).  Everything is freed before the browser returns. */
-#include <new>
 static volatile bool browser_arena_on = false;
 static uint8_t *browser_arena_next = nullptr;
 static unsigned browser_arena_live = 0;

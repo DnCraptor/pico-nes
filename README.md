@@ -48,6 +48,12 @@ What is already in the top flash is found first:
 | Murmulator OS / MOS2 | it is kept; run the `.uf2` from the OS or by BOOTSEL |
 | something else | NES asks; without a "Yes" nothing is written |
 
+NES started by another loader (an older pico-launcher, Kickstart) asks whether to
+replace it with the launcher of NES. "Yes" takes the start of the flash back from
+that loader and copies the launcher as above. "No" writes nothing. Murmulator OS
+is not replaced: one that flashes the firmwares itself (0.3.7 and newer, RP2040)
+gets the `.uf2`, unless NES was flashed over it by BOOTSEL.
+
 # Builds
 
 The name of a release file is `<board>-nes-<video>-<sound>-<version>.uf2`, for
@@ -252,6 +258,9 @@ erased/programmed; reads through XIP leave it off.
   and 2 clocks long in turn, 0.33 of a bit off. To check on such a monitor:
   Menu -> Clocks -> "HDMI line: Long" (330; divider 1, all bits equal), or CPU
   clock 252 MHz, where the games may be too slow on RP2040.
+- [ ] m1p1 VGA-HDMI-I2S 330 (UAT): the picture is lost for a second while the
+  cursor of the file browser moves, with either "HDMI line". Changed in 331, not
+  yet confirmed on the board: the line handler of the text screen read the flash.
 - [ ] m1p1 VGA-HDMI-I2S 315 (UAT): under VGA Full Quiet did not start. Fixed,
   not yet confirmed on the board: it (MMC3, NES 2.0, 32 KB CHR-RAM) got its
   CHR-RAM from the heap, which has no 32 KB on RP2040, now from DRAM. It

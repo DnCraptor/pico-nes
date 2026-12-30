@@ -8,6 +8,7 @@
 #include "pico/time.h"
 #include "pico/multicore.h"
 #include "hardware/clocks.h"
+#include "hardware/sync.h"
 
 //PIO параметры
 static uint offs_prg0 = 0;
@@ -64,6 +65,13 @@ static uint line_bytes = LINE_BYTES;
 static alignas(4096)
 uint32_t conv_color[1024 + 2 * LINE_BYTES_MAX / 4];
 
+
+/* The text screen of HDMI: 53 columns, the colours 200..215.  Its buffer is the
+   picture buffer (61440 bytes); from TEXTMODE_FONT_OFFSET, 2 KB hold the font. */
+#define TEXTMODE_HDMI_COLS 53
+#define TEXTMODE_HDMI_COLOR 200
+#define TEXTMODE_FONT_OFFSET 6144
+_Static_assert(sizeof font_6x8 == 2048, "the browser's memory begins at 8192 (main.cpp)");
 
 //индекс, проверяющий зависание
 static uint32_t irq_inx = 0;
@@ -177,6 +185,20 @@ static void pio_set_x(PIO pio, const int sm, uint32_t v) {
 }
 
 
+/* The line handler has two lines (63 us) for a pair of lines.  If it is late, a
+   line is lost, the frame gets longer and a monitor may lose the picture.  So it
+   reads nothing from the flash, where it would wait for the other core: no
+   library memset() either (volatile: GCC does not turn the loop into one). */
+static inline __attribute__((always_inline)) void fill_line(uint8_t* to, const uint8_t color, uint bytes) {
+    volatile uint32_t* p = (volatile uint32_t *)to; // whole aligned words
+    const uint32_t word = color * 0x01010101u;
+    for (bytes /= 4; bytes--;) *p++ = word;
+}
+
+/* The font of the text mode: a copy in RAM, in the part of the picture buffer
+   that a text screen leaves unused (see hdmi_graphics_set_mode()) */
+static const uint8_t* text_font = font_6x8;
+
 static void __scratch_y("hdmi_driver") dma_handler_HDMI() {
     static uint32_t inx_buf_dma;
     static uint line = 0;
@@ -214,14 +236,14 @@ static void __scratch_y("hdmi_driver") dma_handler_HDMI() {
                 //заполняем пространство сверху и снизу графического буфера
                 if ((shift_y > y) || (y >= (shift_y + graphics_buffer_height)) || (shift_x >= SCREEN_WIDTH) || (
                         (shift_x + graphics_buffer_width) < 0)) {
-                    memset(output_buffer, 255, SCREEN_WIDTH);
+                    fill_line(output_buffer, 255, SCREEN_WIDTH);
                     break;
                 }
 
                 uint8_t* activ_buf_end = output_buffer + SCREEN_WIDTH;
             //рисуем пространство слева от буфера
                 for (int i = shift_x; i-- > 0;) {
-                    *output_buffer++ = 255;
+                    *(volatile uint8_t *)output_buffer++ = 255; // volatile: not memset()
                 }
 
             //рисуем сам видеобуфер+пространство справа
@@ -244,18 +266,16 @@ static void __scratch_y("hdmi_driver") dma_handler_HDMI() {
             case TEXTMODE_DEFAULT:
             case TEXTMODE_53x30: {
                 *output_buffer++ = 255;
-                register uint8_t* tb = text_buffer;
-                register uint8_t* p = textmode_palette;
-                register uint8_t* f = font_6x8;
-                for (register int x2 = 0; x2 < TEXTMODE_COLS * 2; x2 += 2) {
-                    register uint8_t* tbo = tb + (y >> 3) * (TEXTMODE_COLS * 2) + x2;
-                    register uint8_t c = *tbo++;
-                    register uint8_t colorIndex = *tbo;
-                    register uint8_t glyph_row = f[(c << 3) + (y & 0b111)];
+                const uint8_t* cell = text_buffer + (y >> 3) * (TEXTMODE_HDMI_COLS * 2);
+                const uint8_t* const cell_end = cell + TEXTMODE_HDMI_COLS * 2;
+                const uint8_t* const f = text_font + (y & 0b111);
+                while (cell != cell_end) {
+                    register uint8_t glyph_row = f[*cell++ << 3];
+                    const uint8_t colorIndex = *cell++;
+                    const uint8_t ink = TEXTMODE_HDMI_COLOR + (colorIndex & 0xf);  //цвет шрифта
+                    const uint8_t paper = TEXTMODE_HDMI_COLOR + (colorIndex >> 4); //цвет фона
                     for (register int bit = 6; bit--;) {
-                        *output_buffer++ = glyph_row & 1
-                                               ? p[colorIndex & 0xf] //цвет шрифта
-                                               : p[colorIndex >> 4]; //цвет фона
+                        *output_buffer++ = glyph_row & 1 ? ink : paper;
                         glyph_row >>= 1;
                     }
                 }
@@ -281,9 +301,9 @@ static void __scratch_y("hdmi_driver") dma_handler_HDMI() {
 
         // --|_|---|_|---|_|----
         //---|___________|-----
-        memset(activ_buf + 48,BASE_HDMI_CTRL_INX, 24);
-        memset(activ_buf,BASE_HDMI_CTRL_INX + 1, 48);
-        memset(activ_buf + 392,BASE_HDMI_CTRL_INX, 8);
+        fill_line(activ_buf + 48, BASE_HDMI_CTRL_INX, 24);
+        fill_line(activ_buf, BASE_HDMI_CTRL_INX + 1, 48);
+        fill_line(activ_buf + 392, BASE_HDMI_CTRL_INX, 8);
 
         //без выравнивания
         // --|_|---|_|---|_|----
@@ -298,8 +318,8 @@ static void __scratch_y("hdmi_driver") dma_handler_HDMI() {
             //для выравнивания синхры
             // --|_|---|_|---|_|----
             //---|___________|-----
-            memset(activ_buf + 48,BASE_HDMI_CTRL_INX + 2, 352);
-            memset(activ_buf,BASE_HDMI_CTRL_INX + 3, 48);
+            fill_line(activ_buf + 48, BASE_HDMI_CTRL_INX + 2, 352);
+            fill_line(activ_buf, BASE_HDMI_CTRL_INX + 3, 48);
             //без выравнивания
             // --|_|---|_|---|_|----
             //-------|___________|----
@@ -312,8 +332,8 @@ static void __scratch_y("hdmi_driver") dma_handler_HDMI() {
             //ССИ без изображения
             //для выравнивания синхры
 
-            memset(activ_buf + 48,BASE_HDMI_CTRL_INX, 352);
-            memset(activ_buf,BASE_HDMI_CTRL_INX + 1, 48);
+            fill_line(activ_buf + 48, BASE_HDMI_CTRL_INX, 352);
+            fill_line(activ_buf, BASE_HDMI_CTRL_INX + 1, 48);
 
             // memset(activ_buf,BASE_HDMI_CTRL_INX,328);
             // memset(activ_buf+328,BASE_HDMI_CTRL_INX+1,48);
@@ -579,6 +599,12 @@ static inline bool hdmi_init() {
 };
 //выбор видеорежима
 void hdmi_graphics_set_mode(enum graphics_mode_t mode) {
+    if (text_buffer && (mode == TEXTMODE_DEFAULT || mode == TEXTMODE_53x30)) {
+        // before the mode: the handler on the other core uses it at once
+        memcpy(text_buffer + TEXTMODE_FONT_OFFSET, font_6x8, sizeof font_6x8);
+        __dmb();
+        text_font = text_buffer + TEXTMODE_FONT_OFFSET;
+    }
     graphics_mode = mode;
     clrScr(0);
 };

@@ -35,7 +35,7 @@ include(pico_sdk_import.cmake)
 
 project(nes C CXX ASM)
 
-set(PICO_PROGRAM_VERSION_STRING "330")
+set(PICO_PROGRAM_VERSION_STRING "331")
 
 option(I2S "Enable I2S sound" OFF)
 option(I2S_CS4334 "Enable I2S CS4334 sound" OFF)
@@ -95,6 +95,11 @@ if( ${PICO_PLATFORM} MATCHES "rp2040" )
 	pico_define_boot_stage2(slower_boot2 ${PICO_DEFAULT_BOOT_STAGE2_FILE})
 	target_compile_definitions(slower_boot2 PRIVATE PICO_FLASH_SPI_CLKDIV=4)
 	pico_set_boot_stage2(${PROJECT_NAME} slower_boot2)
+	# its second copy, to start without another loader (src/nes_boot2.S)
+	set(nes_boot2_bin "${CMAKE_CURRENT_BINARY_DIR}/slower_boot2.bin")
+	target_sources(${PROJECT_NAME} PRIVATE src/nes_boot2.S)
+	set_source_files_properties(src/nes_boot2.S PROPERTIES
+		COMPILE_DEFINITIONS "NES_BOOT2_BIN=\"${nes_boot2_bin}\"" OBJECT_DEPENDS "${nes_boot2_bin}")
 	if ( ${PICO_BOARD} MATCHES "rp2040pizero")
         SET(BUILD_NAME "z0p1-${PROJECT_NAME}")
 	elseif( ${PICO_BOARD} MATCHES "olimex-pico-pc")
