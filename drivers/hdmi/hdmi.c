@@ -47,10 +47,22 @@ static int dma_chan_pal_conv;
 static uint32_t* __scratch_y("hdmi_ptr_3") dma_lines[2] = { NULL,NULL };
 static uint32_t* __scratch_y("hdmi_ptr_4") DMA_BUF_ADDR[2];
 
+/* A line in the line buffer: bytes of 2 pixels, 48 sync, 24 back porch, 320
+   picture, the rest front porch.  The standard line is 800 pixels at 25.2 MHz
+   (252 MHz for the bits).  The long line ("HDMI line: Long") has the same picture
+   and the same 31.5 kHz at the pixel clock of a whole PIO divider, and more
+   front porch: 1200 pixels at 378 MHz, 1372 at 432 MHz. */
+#define LINE_BYTES 400
+#define LINE_BYTES_MAX 688
+#define TMDS_HZ 252000000u
+#define LINE_HZ 31500u
+static bool long_line = false;
+static uint line_bytes = LINE_BYTES;
+
 //ДМА палитра для конвертации
 //в хвосте этой памяти выделяется dma_data
 static alignas(4096)
-uint32_t conv_color[1224];
+uint32_t conv_color[1024 + 2 * LINE_BYTES_MAX / 4];
 
 
 //индекс, проверяющий зависание
@@ -309,6 +321,14 @@ static void __scratch_y("hdmi_driver") dma_handler_HDMI() {
         };
     }
 
+    /* The front porch that only the long line shows.  It is kept in both modes and
+       differs in the lines of the vertical sync only: written twice a frame. */
+    const uint32_t porch = ((line >= 490) && (line < 492) ? BASE_HDMI_CTRL_INX + 2 : BASE_HDMI_CTRL_INX) * 0x01010101u;
+    uint32_t* tail = (uint32_t *)(activ_buf + LINE_BYTES);
+    if (*tail != porch) {
+        uint32_t* const tail_end = (uint32_t *)(activ_buf + LINE_BYTES_MAX);
+        while (tail != tail_end) *tail++ = porch;
+    }
 
     // y=(y==524)?0:(y+1);
     // inx_buf_dma++;
@@ -444,13 +464,13 @@ static inline bool hdmi_init() {
     sm_config_set_out_shift(&c_c, true, true, 30);
     sm_config_set_fifo_join(&c_c, PIO_FIFO_JOIN_TX);
 
-    sm_config_set_clkdiv(&c_c, clock_get_hz(clk_sys) / 252000000.0f);
+    sm_config_set_clkdiv(&c_c, clock_get_hz(clk_sys) / (float)TMDS_HZ);
     pio_sm_init(PIO_VIDEO, SM_video, offs_prg0, &c_c);
     pio_sm_set_enabled(PIO_VIDEO, SM_video, true);
 
     //настройки DMA
     dma_lines[0] = &conv_color[1024];
-    dma_lines[1] = &conv_color[1124];
+    dma_lines[1] = &conv_color[1024 + LINE_BYTES_MAX / 4];
 
     //основной рабочий канал
     dma_channel_config cfg_dma = dma_channel_get_default_config(dma_chan);
@@ -471,7 +491,7 @@ static inline bool hdmi_init() {
         &cfg_dma,
         &PIO_VIDEO_ADDR->txf[SM_conv], // Write address
         &dma_lines[0][0], // read address
-        400, //
+        line_bytes, //
         false // Don't start yet
     );
 
@@ -610,7 +630,29 @@ void hdmi_graphics_init() {
     hdmi_init();
 }
 
-void __not_in_flash_func(hdmi_adjust_clk)(void) {
-    if (SM_video >= 0)
-        pio_sm_set_clkdiv(PIO_VIDEO, SM_video, clock_get_hz(clk_sys) / 252000000.0f);
+void hdmi_set_long_line(bool on) {
+    long_line = on;
+}
+
+uint32_t hdmi_line_pixels(void) {
+    return line_bytes * 2;
+}
+
+void hdmi_adjust_clk(void) {
+    if (SM_video < 0) return;
+    const uint32_t clk = clock_get_hz(clk_sys);
+    float divider = clk / (float)TMDS_HZ;
+    uint bytes = LINE_BYTES;
+    const uint32_t whole = clk / TMDS_HZ;
+    if (long_line && whole) {
+        // 10 clocks of the PIO per pixel, rounded to a byte of 2 pixels
+        const uint32_t length = (clk / whole + 10 * LINE_HZ) / (2 * 10 * LINE_HZ);
+        if (length <= LINE_BYTES_MAX) { // no more than 433 MHz per 1 of the divider
+            divider = (float)whole;
+            bytes = length;
+        }
+    }
+    line_bytes = bytes;
+    dma_channel_set_trans_count(dma_chan, bytes, false); // from the next line on
+    pio_sm_set_clkdiv(PIO_VIDEO, SM_video, divider);
 }

@@ -211,6 +211,19 @@ Menu -> Clocks: CPU clock, voltage (RP2350), flash and PSRAM speed, applied at
 once and saved to `/.config/nes/<platform>/<video>/clocks.cfg` when they work.
 The default is the board's former fixed clock.
 
+HDMI has one more line there, "HDMI line". HDMI sends its bits at 252 MHz, so at
+a CPU clock of 378 MHz the divider is 1.5 and the bits are 1 and 2 clocks long in
+turn; some monitors may lose the picture now and then because of that.
+- Standard (the default): 800 pixels in a line, as in all the older versions.
+- Long: the divider is a whole number (1 up to 432 MHz, 2 at 504 and 528 MHz), so
+  all the bits are equal, and the line is as much longer: 1200 pixels at 378 MHz.
+  The picture stays 640x480 at 60 Hz and 31.5 kHz, only its blanking grows. This
+  is not a standard timing: a monitor may refuse it.
+
+At 252 and 504 MHz both are the same. The line below it shows the divider and the
+pixels in use. No picture: Ctrl+Home resets the clocks, or hold Select while
+powering on.
+
 ## Activity LED
 The built-in LED is on only while the SD card is accessed or the flash is
 erased/programmed; reads through XIP leave it off.
@@ -237,8 +250,8 @@ erased/programmed; reads through XIP leave it off.
   adapter) has a perfect picture. Suspected, not confirmed: the HDMI PIO runs at
   252 MHz from the 378 MHz system clock, so with the divider 1.5 the bits are 1
   and 2 clocks long in turn, 0.33 of a bit off. To check on such a monitor:
-  Menu -> Clocks -> CPU clock 252 MHz (divider 1, all bits equal; on RP2350 also
-  504 MHz, divider 2), and whether the games keep their speed on RP2040 then.
+  Menu -> Clocks -> "HDMI line: Long" (330; divider 1, all bits equal), or CPU
+  clock 252 MHz, where the games may be too slow on RP2040.
 - [ ] m1p1 VGA-HDMI-I2S 315 (UAT): under VGA Full Quiet did not start. Fixed,
   not yet confirmed on the board: it (MMC3, NES 2.0, 32 KB CHR-RAM) got its
   CHR-RAM from the heap, which has no 32 KB on RP2040, now from DRAM. It

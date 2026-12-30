@@ -1,3 +1,7 @@
+# v3.3.0 (330)
+- HDMI: Menu -> Clocks -> "HDMI line: Standard / Long". "Long" sends all the bits equally long, with a whole divider of the CPU clock (1 in place of 1.5 at 378 MHz), and makes the line longer to keep the same 640x480 picture at 60 Hz. For monitors that lose the picture now and then or show extra bright pixels; some monitors may refuse such a line, so Standard, as before, is the default. No picture: Ctrl+Home, or hold Select while powering on
+
+
 # v3.2.9 (329)
 - Sound: the two pulse channels and the triangle play the exact notes. They were too high, by about 1 % in the middle and up to 5 % for the highest notes, each channel by its own amount, so they were out of tune with each other and with the sound of VRC6
 - Sound: the sweep unit does not change the frequency of a pulse channel that it mutes. The frequency ran below zero, with a division by zero on the way

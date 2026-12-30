@@ -2520,14 +2520,16 @@ static const uint16_t psram_opts[] = { 66, 84, 100, 133, 166 };
 struct clock_settings_t {
     uint16_t cpu, flash, psram;
     int16_t voltage;
+    bool hdmi_long; // HDMI only: a whole PIO divider and a longer line
     bool operator==(const clock_settings_t& o) const {
-        return cpu == o.cpu && flash == o.flash && psram == o.psram && voltage == o.voltage;
+        return cpu == o.cpu && flash == o.flash && psram == o.psram && voltage == o.voltage &&
+               hdmi_long == o.hdmi_long;
     }
 };
 
 // the board's former fixed clock is the default
 static constexpr clock_settings_t clocks_default = { CPU_FREQ, CLOCKS_FLASH_DEFAULT,
-    NES_PSRAM_DEFAULT_MHZ, CLOCKS_VOLTAGE_AUTO };
+    NES_PSRAM_DEFAULT_MHZ, CLOCKS_VOLTAGE_AUTO, false };
 static clock_settings_t clocks_now = clocks_default;
 
 template<typename T, size_t N>
@@ -2559,6 +2561,14 @@ const char *config_video_name() {
 #endif
 }
 
+static bool video_is_hdmi() {
+#if defined(HDMI)
+    return !SELECT_VGA;
+#else
+    return false;
+#endif
+}
+
 static void clocks_config_path(char* path, size_t size, bool mkdirs) {
     if (mkdirs) {
         config_mkdirs();
@@ -2580,14 +2590,15 @@ static bool clocks_load_config(clock_settings_t& result) {
     const FRESULT fr = f_read(&file, data, sizeof data - 1, &got);
     const FRESULT close_fr = f_close(&file);
     if (fr != FR_OK || close_fr != FR_OK || !got || got == sizeof data - 1) return false;
-    unsigned cpu, flash, psram;
+    unsigned cpu, flash, psram, hdmi_long = 0; // the last one: not in the older files
     int voltage;
-    if (sscanf(data, "cpu_freq=%u\n" CONFIG_FLASH_KEY "=%u\npsram_freq=%u\nvoltage=%d",
-               &cpu, &flash, &psram, &voltage) != 4) return false;
+    if (sscanf(data, "cpu_freq=%u\n" CONFIG_FLASH_KEY "=%u\npsram_freq=%u\nvoltage=%d\nhdmi_long_line=%u",
+               &cpu, &flash, &psram, &voltage, &hdmi_long) < 4) return false;
     if (clock_index(cpu_freqs, (int)cpu) == 0xff || clock_index(flash_opts, (int)flash) == 0xff ||
         clock_index(psram_opts, (int)psram) == 0xff || clock_index(volt_opts, voltage) == 0xff)
         return false;
-    result = { (uint16_t)cpu, (uint16_t)flash, (uint16_t)psram, (int16_t)voltage };
+    result = { (uint16_t)cpu, (uint16_t)flash, (uint16_t)psram, (int16_t)voltage,
+               video_is_hdmi() && hdmi_long == 1 };
     return true;
 }
 
@@ -2596,9 +2607,10 @@ static bool clocks_save_config() {
     if (sd_mount() != FR_OK) return false;
     clocks_config_path(path, sizeof path, true);
     const int len = snprintf(data, sizeof data,
-        "cpu_freq=%u\r\n" CONFIG_FLASH_KEY "=%u\r\npsram_freq=%u\r\nvoltage=%d\r\n",
+        "cpu_freq=%u\r\n" CONFIG_FLASH_KEY "=%u\r\npsram_freq=%u\r\nvoltage=%d\r\n%s",
         (unsigned)clocks_now.cpu, (unsigned)clocks_now.flash, (unsigned)clocks_now.psram,
-        (int)clocks_now.voltage);
+        (int)clocks_now.voltage, !video_is_hdmi() ? "" :
+        clocks_now.hdmi_long ? "hdmi_long_line=1\r\n" : "hdmi_long_line=0\r\n");
     if (len <= 0 || len >= (int)sizeof data) return false;
     FIL &file = nes_file;
     if (f_open(&file, path, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) return false;
@@ -2615,6 +2627,9 @@ static bool clocks_apply(const clock_settings_t& s) {
         clocks_now = s;
         nes_psram_set_max_mhz(s.psram);
         nes_psram_reclock();
+#if defined(HDMI)
+        hdmi_set_long_line(s.hdmi_long);
+#endif
         adjust_clk();
         if (sound_initialized) i2s_reclock(&i2s_config);
         ch_services_reclock(); // gamepad, keyboard and SD of Common
@@ -2648,8 +2663,8 @@ static uint8_t menu_buttons() {
 }
 
 static void __noinline clocks_menu() {
-    enum { ITEM_CPU, ITEM_VOLT, ITEM_FLASH, ITEM_PSRAM };
-    uint8_t items[4];
+    enum { ITEM_CPU, ITEM_VOLT, ITEM_FLASH, ITEM_PSRAM, ITEM_HDMI };
+    uint8_t items[5];
     unsigned count = 0;
     items[count++] = ITEM_CPU;
 #if PICO_RP2350
@@ -2657,13 +2672,20 @@ static void __noinline clocks_menu() {
 #endif
     items[count++] = ITEM_FLASH;
     if (nes_psram_available()) items[count++] = ITEM_PSRAM;
+    if (video_is_hdmi()) items[count++] = ITEM_HDMI;
+#if PICO_RP2350
+    const uint32_t help_row = video_is_hdmi() ? 15 : 12;
+#else
+    const uint32_t help_row = 12; // no PSRAM lines: the HDMI ones are in their place
+#endif
 
-    uint8_t cpu_idx, flash_idx, psram_idx, volt_idx;
+    uint8_t cpu_idx, flash_idx, psram_idx, volt_idx, hdmi_idx;
     const auto sync = [&]() {
         cpu_idx = clock_index(cpu_freqs, clocks_now.cpu, 0);
         flash_idx = clock_index(flash_opts, clocks_now.flash, 0);
         psram_idx = clock_index(psram_opts, clocks_now.psram, 0);
         volt_idx = clock_index(volt_opts, clocks_now.voltage, 0);
+        hdmi_idx = clocks_now.hdmi_long;
     };
     sync();
     bool applied = false;
@@ -2691,13 +2713,14 @@ static void __noinline clocks_menu() {
             case ITEM_VOLT: value = &volt_idx; max = count_of(volt_opts) - 1; break;
             case ITEM_FLASH: value = &flash_idx; max = count_of(flash_opts) - 1; break;
             case ITEM_PSRAM: value = &psram_idx; max = count_of(psram_opts) - 1; break;
+            case ITEM_HDMI: value = &hdmi_idx; max = 1; break;
             default: break;
         }
         if ((pressed & MENU_BTN_RIGHT) && *value < max) ++*value;
         if ((pressed & MENU_BTN_LEFT) && *value) --*value;
         if (pressed & (MENU_BTN_A | MENU_BTN_START)) {
             const clock_settings_t selected = { cpu_freqs[cpu_idx], flash_opts[flash_idx],
-                psram_opts[psram_idx], volt_opts[volt_idx] };
+                psram_opts[psram_idx], volt_opts[volt_idx], hdmi_idx != 0 };
             if (clocks_apply(selected)) {
                 applied = true;
                 draw_text("Applied                    ", 2, 22, 10, 0);
@@ -2736,8 +2759,20 @@ static void __noinline clocks_menu() {
             snprintf(line, sizeof line, "  No PSRAM            ");
         draw_text(line, 2, 10, 6, 0);
 #endif
-        draw_text("Left/Right: change A/Start: apply", 2, 12, 7, 0);
-        draw_text("B/Esc: back and save applied clocks", 2, 13, 7, 0);
+#if defined(HDMI)
+        if (video_is_hdmi()) {
+            snprintf(line, sizeof line, "HDMI line: %s", hdmi_idx ? "Long    " : "Standard");
+            draw_text(line, 2, help_row - 3, colour(ITEM_HDMI), bg(ITEM_HDMI));
+            // what the PIO does now: 10 bits per pixel, 31.5 kHz
+            const uint32_t pixels = hdmi_line_pixels();
+            const uint32_t div100 = (clock_get_hz(clk_sys) / 3150 + pixels / 2) / pixels;
+            snprintf(line, sizeof line, "  Divider %lu.%02lu, %lu pixels ",
+                     (unsigned long)(div100 / 100), (unsigned long)(div100 % 100), (unsigned long)pixels);
+            draw_text(line, 2, help_row - 2, 6, 0);
+        }
+#endif
+        draw_text("Left/Right: change A/Start: apply", 2, help_row, 7, 0);
+        draw_text("B/Esc: back and save applied clocks", 2, help_row + 1, 7, 0);
         draw_text("No picture: Ctrl+Home to reset", 2, 18, 7, 0);
         draw_text("Or hold Select while powering on", 2, 19, 7, 0);
         sleep_ms(25);

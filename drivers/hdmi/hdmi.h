@@ -41,6 +41,11 @@ static const uint8_t textmode_palette[16] = {
 
 void graphics_set_flashmode(bool flash_line, bool flash_frame);
 
+/* "HDMI line" of the Clocks menu.  true: a whole PIO divider at any CPU clock,
+   and a line as much longer.  In effect after adjust_clk(). */
+void hdmi_set_long_line(bool on);
+uint32_t hdmi_line_pixels(void); // the whole line as it is sent now
+
 #ifdef __cplusplus
 }
 #endif
