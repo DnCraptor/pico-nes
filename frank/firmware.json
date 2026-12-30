@@ -1,0 +1,91 @@
+{
+  "$schema": "https://raw.githubusercontent.com/rh1tech/frank-firmware/main/schema/firmware.schema.json",
+  "schema": 1,
+  "slug": "pico-nes",
+  "name": "pico-nes",
+  "category": "console",
+  "authors": [
+    "DnCraptor",
+    "xrip"
+  ],
+  "psram": "optional",
+  "audio": [
+    "I2S",
+    "PWM"
+  ],
+  "text": {
+    "en": {
+      "excerpt": "NES and Dendy, with save states, Game Genie, input recording and a choice of palettes.",
+      "summary": "A NES (Dendy) emulator based on InfoNES. Put the games (.nes) on the SD card and choose one in the browser. With a QSPI PSRAM the cartridge is loaded there; without it, into flash.",
+      "highlights": [
+        "HDMI or VGA, found at power-on; a TV or a TFT display with other files.",
+        "Eight save slots, quick save and load from the gamepad; input recording and playback.",
+        "Game Genie codes from a .cht file, with an editor in the menu.",
+        "Palettes: Default, Colorful and the Mesen set; random palettes, and a palette linked to a game.",
+        "Two players: NES, SNES and USB gamepads, I2C joysticks, PS/2 and USB keyboards.",
+        "Demo mode: the games of a folder one after another.",
+        "The CPU, flash and PSRAM clocks are set in the menu."
+      ]
+    },
+    "ru": {
+      "excerpt": "NES и Dendy: сохранения, Game Genie, запись ввода и выбор палитр.",
+      "summary": "Эмулятор NES (Dendy) на основе InfoNES. Игры (.nes) кладутся на SD-карту и выбираются в браузере. Если есть QSPI PSRAM, картридж загружается в неё, иначе во флеш.",
+      "highlights": [
+        "HDMI или VGA, определяется при включении; телевизор или TFT-дисплей — другими файлами.",
+        "Восемь ячеек сохранения, быстрые сохранение и загрузка с геймпада; запись и воспроизведение ввода.",
+        "Коды Game Genie из файла .cht, редактор кодов в меню.",
+        "Палитры: Default, Colorful и набор Mesen; случайные палитры, палитру можно привязать к игре.",
+        "Два игрока: геймпады NES, SNES и USB, I2C-джойстики, клавиатуры PS/2 и USB.",
+        "Демо: игры из папки одна за другой.",
+        "Частоты процессора, флеша и PSRAM меняются в меню."
+      ]
+    }
+  },
+  "screenshots": [
+    "screens/1.png"
+  ],
+  "entries": [
+    {
+      "id": "pico-nes",
+      "title": "NES / Dendy",
+      "description": "NES and Dendy games from the SD card, with save states, Game Genie, input recording and a choice of palettes.",
+      "controls": "Arrows, Z: A, X: B, Enter: Start, Backspace: Select. Enter+Backspace: menu, F10: games.",
+      "cover": "cover.png",
+      "launcher": false
+    }
+  ],
+  "files": [
+    {
+      "match": "*-nes-*",
+      "clock": 0
+    },
+    {
+      "match": "*-VGA-HDMI-*",
+      "video": "VGA / HDMI"
+    },
+    {
+      "match": "PCp*-VGA-HDMI-*",
+      "video": "HDMI"
+    },
+    {
+      "match": "z0p2-*-VGA-HDMI-*",
+      "video": "HDMI"
+    },
+    {
+      "match": "*-TV-*",
+      "video": "TV (RGB)"
+    },
+    {
+      "match": "*-TV-SOFT-*",
+      "video": "Composite"
+    },
+    {
+      "match": "*-TFT-ST7789-*",
+      "video": "TFT ST7789"
+    },
+    {
+      "match": "*-TFT-ILI9341-*",
+      "video": "TFT ILI9341"
+    }
+  ]
+}
