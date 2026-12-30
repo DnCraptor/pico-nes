@@ -128,7 +128,7 @@ struct ApuQualityData_t
     // {0x289d9c00, 0x289d9c00, 0x289d9c00, 735, 41, 44100, 265664},
     {0xa2567000, 0xa2567000, 0xa2567000, 45963, 164, 11025, 664935},
     {0x512b3800, 0x512b3800, 0x512b3800, 91926, 82, 22050, 1329870},
-    {0x289d9c00, 0x289d9c00, 0x289d9c00, 184402, 41, 44100, 2659741},
+    {0x28959c00, 0x28959c00, 0x28959c00, 184402, 41, 44100, 2659741},
 };
 
 // 44100/60/262*65536 = 183850.99236641222
@@ -137,6 +137,14 @@ struct ApuQualityData_t
 
 // cycle_rate
 // 1789773 / 44100 * 65536 = 2659740.665034014
+
+// magic
+// 1789773 / 44100 * 0x1000000 = 0x28959caa
+
+/* The step of a wave, 0x20 entries of 0x1000000: a pulse channel plays it in
+ * 16 * ( frequency + 1 ) CPU clocks, the triangle in 32 * ( frequency + 1 ) */
+#define ApuPulseSkip(freq) (ApuPulseMagic / ((freq) + 1) * 2)
+#define ApuTriangleSkip(freq) (ApuTriangleMagic / ((freq) + 1))
 
 /*-------------------------------------------------------------------*/
 /*  Rectangle Wave #1 resources                                      */
@@ -488,14 +496,7 @@ int __not_in_flash_func(ApuWriteWave1)(int cycles, int event)
         ApuC1Freq = ((((WORD)ApuC1d & 0x07) << 8) + ApuC1c);
         ApuC1Atl = ApuAtl[(ApuC1d & 0xf8) >> 3];
 
-        if (ApuC1Freq)
-        {
-          ApuC1Skip = ApuPulseMagic / (ApuC1Freq / 2);
-        }
-        else
-        {
-          ApuC1Skip = 0;
-        }
+        ApuC1Skip = ApuPulseSkip(ApuC1Freq);
         break;
 
       case 3:
@@ -503,14 +504,7 @@ int __not_in_flash_func(ApuWriteWave1)(int cycles, int event)
         ApuC1Freq = ((((WORD)ApuC1d & 0x07) << 8) + ApuC1c);
         ApuC1Atl = ApuAtl[(ApuC1d & 0xf8) >> 3];
 
-        if (ApuC1Freq)
-        {
-          ApuC1Skip = ApuPulseMagic / (ApuC1Freq / 2);
-        }
-        else
-        {
-          ApuC1Skip = 0;
-        }
+        ApuC1Skip = ApuPulseSkip(ApuC1Freq);
 
         ApuC1EnvVol = 15;
         break;
@@ -539,8 +533,7 @@ void __not_in_flash_func(ApuRenderingWave1)(int n)
   ApuCtrlNew = ApuCtrl;
   ApuWriteWave1(ApuCyclesPerSample * (n + 1), 0);
 
-  if ((ApuCtrlNew & 0x01) && (ApuC1Atl || ApuC1Hold) &&
-      !(ApuC1Freq < 8 || (!ApuC1SweepIncDec && ApuC1Freq > ApuC1FreqLimit)))
+  if ((ApuCtrlNew & 0x01) && (ApuC1Atl || ApuC1Hold) && !ApuC1Muted)
   {
     auto vol = ApuC1Env ? ApuC1Vol : ApuC1EnvVol;
     for (unsigned int i = 0; i < n; i++)
@@ -590,14 +583,7 @@ int __not_in_flash_func(ApuWriteWave2)(int cycles, int event)
         ApuC2Freq = ((((WORD)ApuC2d & 0x07) << 8) + ApuC2c);
         ApuC2Atl = ApuAtl[(ApuC2d & 0xf8) >> 3];
 
-        if (ApuC2Freq)
-        {
-          ApuC2Skip = ApuPulseMagic / (ApuC2Freq / 2);
-        }
-        else
-        {
-          ApuC2Skip = 0;
-        }
+        ApuC2Skip = ApuPulseSkip(ApuC2Freq);
         break;
 
       case 3:
@@ -605,14 +591,7 @@ int __not_in_flash_func(ApuWriteWave2)(int cycles, int event)
         ApuC2Freq = ((((WORD)ApuC2d & 0x07) << 8) + ApuC2c);
         ApuC2Atl = ApuAtl[(ApuC2d & 0xf8) >> 3];
 
-        if (ApuC2Freq)
-        {
-          ApuC2Skip = ApuPulseMagic / (ApuC2Freq / 2);
-        }
-        else
-        {
-          ApuC2Skip = 0;
-        }
+        ApuC2Skip = ApuPulseSkip(ApuC2Freq);
         ApuC2EnvVol = 15;
         break;
       }
@@ -640,8 +619,7 @@ void __not_in_flash_func(ApuRenderingWave2)(int n)
   ApuCtrlNew = ApuCtrl;
   ApuWriteWave2(ApuCyclesPerSample * (n + 1), 0);
 
-  if ((ApuCtrlNew & 0x02) && (ApuC2Atl || ApuC2Hold) &&
-      !(ApuC2Freq < 8 || (!ApuC2SweepIncDec && ApuC2Freq > ApuC2FreqLimit)))
+  if ((ApuCtrlNew & 0x02) && (ApuC2Atl || ApuC2Hold) && !ApuC2Muted)
   {
     auto vol = ApuC2Env ? ApuC2Vol : ApuC2EnvVol;
     for (unsigned int i = 0; i < n; i++)
@@ -687,28 +665,14 @@ int __not_in_flash_func(ApuWriteWave3)(int cycles, int event)
 
       case 2:
         ApuC3c = ApuEventQueue[event].data;
-        if (ApuC3Freq)
-        {
-          ApuC3Skip = ApuTriangleMagic / ApuC3Freq;
-        }
-        else
-        {
-          ApuC3Skip = 0;
-        }
+        ApuC3Skip = ApuTriangleSkip(ApuC3Freq);
         break;
 
       case 3:
         ApuC3d = ApuEventQueue[event].data;
         ApuC3Atl = ApuC3LengthCounter;
         ApuC3ReloadFlag = true;
-        if (ApuC3Freq)
-        {
-          ApuC3Skip = ApuTriangleMagic / ApuC3Freq;
-        }
-        else
-        {
-          ApuC3Skip = 0;
-        }
+        ApuC3Skip = ApuTriangleSkip(ApuC3Freq);
       }
     }
     else if (ApuEventQueue[event].type == APUET_W_CTRL)
@@ -1042,6 +1006,9 @@ void InfoNES_pAPUVsync()
     {
       ApuC1SweepPhase += ApuC1SweepDelay;
 
+      if (ApuC1Muted)
+        continue; /* the frequency stays where it is */
+
       if (ApuC1SweepIncDec) /* ramp up */
       {
         /* Rectangular #1 */
@@ -1053,7 +1020,7 @@ void InfoNES_pAPUVsync()
         ApuC1Freq += (ApuC1Freq >> ApuC1SweepShifts);
       }
 
-      ApuC1Skip = ApuPulseMagic / (ApuC1Freq / 2);
+      ApuC1Skip = ApuPulseSkip(ApuC1Freq);
     }
   }
 
@@ -1087,6 +1054,9 @@ void InfoNES_pAPUVsync()
     {
       ApuC2SweepPhase += ApuC2SweepDelay;
 
+      if (ApuC2Muted)
+        continue; /* the frequency stays where it is */
+
       if (ApuC2SweepIncDec) /* ramp up */
       {
         /* Rectangular #2 */
@@ -1097,7 +1067,7 @@ void InfoNES_pAPUVsync()
         /* ramp down */
         ApuC2Freq += (ApuC2Freq >> ApuC2SweepShifts);
       }
-      ApuC2Skip = ApuPulseMagic / (ApuC2Freq / 2);
+      ApuC2Skip = ApuPulseSkip(ApuC2Freq);
     }
   }
 

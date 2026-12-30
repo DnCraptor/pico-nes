@@ -32,6 +32,8 @@
 //#define ApuC1SweepDelay     ( ( ( ( WORD )ApuC1b & 0x70 ) >> 4 ) << 8 )
 #define ApuC1SweepDelay (((ApuC1b & 0x70) >> 4) + 1)
 #define ApuC1FreqLimit (ApuFreqLimit[(ApuC1b & 0x07)])
+/* Too high, or the sweep unit would go too low, whether it is on or not */
+#define ApuC1Muted (ApuC1Freq < 8 || (!ApuC1SweepIncDec && ApuC1Freq > ApuC1FreqLimit))
 
 /*-------------------------------------------------------------------*/
 /* Rectangle Wave #1                                                 */
@@ -52,6 +54,8 @@
 //#define ApuC2SweepDelay     ( ( ( ( WORD )ApuC2b & 0x70 ) >> 4 ) << 8 )
 #define ApuC2SweepDelay (((ApuC2b & 0x70) >> 4) + 1)
 #define ApuC2FreqLimit (ApuFreqLimit[(ApuC2b & 0x07)])
+/* Too high, or the sweep unit would go too low, whether it is on or not */
+#define ApuC2Muted (ApuC2Freq < 8 || (!ApuC2SweepIncDec && ApuC2Freq > ApuC2FreqLimit))
 
 /*-------------------------------------------------------------------*/
 /* Triangle Wave                                                     */

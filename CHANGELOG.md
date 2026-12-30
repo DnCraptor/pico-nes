@@ -1,3 +1,8 @@
+# v3.2.9 (329)
+- Sound: the two pulse channels and the triangle play the exact notes. They were too high, by about 1 % in the middle and up to 5 % for the highest notes, each channel by its own amount, so they were out of tune with each other and with the sound of VRC6
+- Sound: the sweep unit does not change the frequency of a pulse channel that it mutes. The frequency ran below zero, with a division by zero on the way
+
+
 # v3.2.8 (328)
 - Mappers 24 and 26 (Konami VRC6): the sound of the cartridge, two pulse channels and a sawtooth (Akumajou Densetsu, Madara, Esper Dream 2). Their registers are in the quick saves; the older saves load as before
 - Mappers 24 and 26: an interrupt that the game takes back is not served any more. In the intro of Akumajou Densetsu the castle was torn apart: only the clouds above it move, then the picture fades out
