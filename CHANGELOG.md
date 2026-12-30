@@ -1,3 +1,11 @@
+# v3.2.8 (328)
+- Mappers 24 and 26 (Konami VRC6): the sound of the cartridge, two pulse channels and a sawtooth (Akumajou Densetsu, Madara, Esper Dream 2). Their registers are in the quick saves; the older saves load as before
+- Mappers 24 and 26: an interrupt that the game takes back is not served any more. In the intro of Akumajou Densetsu the castle was torn apart: only the clouds above it move, then the picture fades out
+- Mapper 26: the interrupt registers and the mirroring as on the chip, which is that of mapper 24 with two address lines the other way round
+- Game Genie: `<cartridge>.cht` is also looked for in `/.config/nes/cheats/` when there is none next to the cartridge
+- Sound: at the highest volumes the loudest moments are cut, not turned into clicks
+
+
 # v3.2.7 (327)
 - Mapper 90: the line counter takes its value through the mask in $C006, which Mortal Kombat II Special sets anew for each arena. The names under the health bars were cut, and most of the arenas had letters and rubbish in place of the background
 

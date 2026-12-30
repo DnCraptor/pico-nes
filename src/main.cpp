@@ -1184,9 +1184,10 @@ int __not_in_flash_func(InfoNES_GetSoundBufferSize)() { return buffermax; }
 
 
 void InfoNES_SoundOutput(int samples, const BYTE* wave1, const BYTE* wave2, const BYTE* wave3, const BYTE* wave4,
-                         const BYTE* wave5) {
+                         const BYTE* wave5, const BYTE* wave6) {
     static int max = 0;
     static int min = 30000;
+    const int limit = settings.snd_vol ? INT16_MAX / settings.snd_vol : INT16_MAX;
     for (int i = 0; i < samples; i++) {
         int r, l;
         int w1 = *wave1++;
@@ -1196,10 +1197,15 @@ void InfoNES_SoundOutput(int samples, const BYTE* wave1, const BYTE* wave2, cons
         int w5 = *wave5++;
         l = w1 * 6 + w2 * 3 + w3 * 5 + w4 * 3 * 17 + w5 * 32;
         r = w1 * 3 + w2 * 6 + w3 * 5 + w4 * 3 * 17 + w5 * 32;
+        if (wave6) { // the cartridge: a pulse channel of VRC6 is as loud as one of the console
+            const int w6 = *wave6++ * 80;
+            l += w6;
+            r += w6;
+        }
         max = MAX(l, max);
         min = MIN(l, min);
-        l -= 4000;
-        r -= 4000;
+        l = MIN(l - 4000, limit);
+        r = MIN(r - 4000, limit);
         sound_samples[sound_pos * 2] = (int16_t)l * settings.snd_vol;
         sound_samples[sound_pos * 2 + 1] = (int16_t)r * settings.snd_vol;
         if (++sound_pos == sound_frames) {
@@ -2064,7 +2070,7 @@ int InfoNES_Video() {
         return 1;
     }
     // Load before CPU reset so that even reset-vector reads see enabled codes.
-    cheat_load_result = game_genie.load(rom_filename);
+    cheat_load_result = game_genie.load(rom_filename, CONFIG_DIR "/cheats");
     InfoNES_SetRegion(detect_nes_region());
     if (InfoNES_Reset() < 0) {
         game_genie.clear();

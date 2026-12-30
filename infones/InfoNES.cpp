@@ -336,6 +336,8 @@ void (*MapperHSync)();
 void (*MapperPPU)(WORD wAddr); // mapper 96だけ？
 /* Callback at Rendering Screen 1:BG, 0:Sprite */
 void (*MapperRenderScreen)(BYTE byMode);
+/* The sound of the cartridge */
+const BYTE *(*MapperSound)(int nSamples);
 
 /*-------------------------------------------------------------------*/
 /*  ROM information                                                  */
@@ -635,6 +637,7 @@ int InfoNES_Reset()
   }
 
   // Set up a mapper initialization function
+  MapperSound = NULL;
   MapperTable[nIdx].pMapperInit();
 
   /*-------------------------------------------------------------------*/
@@ -2004,8 +2007,8 @@ static void state_block_load(FIL &fd)
     struct state_block_tag head;
     if (f_read(&fd, &head, sizeof(head), &br) != FR_OK || br != sizeof(head) ||
         head.dwMagic != STATE_BLOCK_MAGIC || head.wMapperNo != MapperNo ||
-        head.dwSize != state_block_size() || f_size(&fd) - f_tell(&fd) < head.dwSize)
-        return; // an older state, or a mapper with other variables
+        head.dwSize > state_block_size() || f_size(&fd) - f_tell(&fd) < head.dwSize)
+        return; // an older state, or a mapper with other variables (fewer: the first ones)
 
     PPU_R0 = (BYTE)head.wPPU_R0;
     PPU_BG_Base = (PPU_R0 & R0_BG_ADDR) ? ChrBuf + 256 * 64 : ChrBuf;

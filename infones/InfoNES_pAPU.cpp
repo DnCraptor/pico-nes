@@ -1187,7 +1187,8 @@ void __not_in_flash_func(InfoNES_pAPUHsync)(bool enabled)
 
   InfoNES_SoundOutput(n,
                       wave_buffers[0], wave_buffers[1], wave_buffers[2],
-                      wave_buffers[3], wave_buffers[4]);
+                      wave_buffers[3], wave_buffers[4],
+                      enabled && MapperSound && n <= MAPPER_SOUND_MAX ? MapperSound(n) : NULL);
 
   entertime = getPassedClocks();
   cur_event = 0;

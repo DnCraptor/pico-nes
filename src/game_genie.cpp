@@ -143,7 +143,7 @@ bool GameGenie::append(uint16_t id, const char* text, const char* label, bool en
     return true;
 }
 
-GameGenie::LoadResult GameGenie::load(const char* rom_path) {
+GameGenie::LoadResult GameGenie::load(const char* rom_path, const char* cheats_dir) {
     clear();
     if (!rom_path || !*rom_path) return LoadResult::Missing;
     // Flash retains the filename; never scan past the maximum pathname size.
@@ -157,7 +157,14 @@ GameGenie::LoadResult GameGenie::load(const char* rom_path) {
         snprintf(path, sizeof path, "%.*s.cht", static_cast<int>(dot - rom_path),
                  rom_path) >= static_cast<int>(sizeof path)) return LoadResult::Error;
     static FIL file;
-    const FRESULT result = f_open(&file, path, FA_READ);
+    FRESULT result = f_open(&file, path, FA_READ);
+    if (result == FR_NO_FILE || result == FR_NO_PATH) {
+        const char* name = rom_path;
+        if (slash) name = slash + 1;
+        if (backslash && backslash >= name) name = backslash + 1;
+        if (snprintf(path, sizeof path, "%s/%.*s.cht", cheats_dir, static_cast<int>(dot - name),
+                     name) < static_cast<int>(sizeof path)) result = f_open(&file, path, FA_READ);
+    }
     if (result == FR_NO_FILE || result == FR_NO_PATH) return LoadResult::Missing;
     if (result != FR_OK) return LoadResult::Error;
     bool limited = false, metadata = false;

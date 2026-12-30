@@ -292,6 +292,10 @@ extern void (*MapperHSync)();
 extern void (*MapperPPU)(WORD wAddr);
 /* Callback at Rendering Screen 1:BG, 0:Sprite */
 extern void (*MapperRenderScreen)(BYTE byMode);
+/* The sound of the cartridge, NULL if it has none: the next samples, up to
+   MAPPER_SOUND_MAX, 0 to 61 */
+#define MAPPER_SOUND_MAX 16
+extern const BYTE *(*MapperSound)(int nSamples);
 
 /*-------------------------------------------------------------------*/
 /*  ROM information                                                  */

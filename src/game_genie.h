@@ -5,7 +5,8 @@ class GameGenie {
 public:
     enum class LoadResult { Missing, Loaded, Error, Limited };
     void clear();
-    LoadResult load(const char* rom_path);
+    // <cartridge>.cht next to the cartridge or, without one there, in cheats_dir
+    LoadResult load(const char* rom_path, const char* cheats_dir);
     unsigned count() const { return entry_count; }
     const char* label(unsigned i) const { return entries[i].label; }
     bool enabled(unsigned i) const { return entries[i].enabled; }

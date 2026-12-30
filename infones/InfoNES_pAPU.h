@@ -172,6 +172,8 @@ void InfoNES_pAPUHsync(bool enabled);
 extern int ApuQuality;
 #define pAPU_QUALITY 3
 
+extern DWORD ApuCycleRate; /* CPU clocks in a sample, 16.16 */
+
 /*-------------------------------------------------------------------*/
 /*  Rectangle Wave #1 resources                                      */
 /*-------------------------------------------------------------------*/

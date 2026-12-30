@@ -170,6 +170,13 @@ void Map23_HSync();
 void Map24_Init();
 void Map24_Write(WORD wAddr, BYTE byData);
 void Map24_HSync();
+const BYTE *Map24_Sound(int nSamples);
+struct Map24_Sound_tag
+{
+  BYTE byReg[3];
+  BYTE byStep;
+  DWORD dwClocks;
+};
 
 void Map25_Init();
 void Map25_Write(WORD wAddr, BYTE byData);
@@ -178,7 +185,6 @@ void Map25_HSync();
 
 void Map26_Init();
 void Map26_Write(WORD wAddr, BYTE byData);
-void Map26_HSync();
 
 void Map32_Init();
 void Map32_Write(WORD wAddr, BYTE byData);

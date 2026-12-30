@@ -4,9 +4,10 @@
 /*                                                                   */
 /*===================================================================*/
 
-/* The variables of every mapper: a new one has to be listed here.  Mappers 4
- * and 30 save theirs in save_state().  Not listed: what depends on the
- * cartridge header or never changes, and Map5_Late, empty between the lines. */
+/* The variables of every mapper: a new one has to be listed here, after those
+ * the mapper already has: a file without it still loads.  Mappers 4 and 30 save
+ * theirs in save_state().  Not listed: what depends on the cartridge header or
+ * never changes, and Map5_Late, empty between the lines. */
 #define S(no, v) {no, sizeof(v), (void *)&v}
 const struct MapperState_tag MapperStateTable[] = {
     S(1, Map1_Regs), S(1, Map1_Cnt), S(1, Map1_Latch), S(1, Map1_Last_Write_Addr),
@@ -30,9 +31,11 @@ const struct MapperState_tag MapperStateTable[] = {
     S(21, Map21_Regs), S(21, Map21_IRQ_Enable), S(21, Map21_IRQ_Cnt), S(21, Map21_IRQ_Latch),
     S(23, Map23_Regs), S(23, Map23_IRQ_Enable), S(23, Map23_IRQ_Cnt), S(23, Map23_IRQ_Latch),
     S(24, Map24_IRQ_Count), S(24, Map24_IRQ_State), S(24, Map24_IRQ_Latch),
+    S(24, Map24_Sound_Reg), S(24, Map24_Sound_Ctrl),
     S(25, Map25_Bank_Selector), S(25, Map25_VBank), S(25, Map25_IRQ_Count),
     S(25, Map25_IRQ_State), S(25, Map25_IRQ_Latch),
-    S(26, Map26_IRQ_Enable), S(26, Map26_IRQ_Cnt), S(26, Map26_IRQ_Latch),
+    S(26, Map24_IRQ_State), S(26, Map24_IRQ_Count), S(26, Map24_IRQ_Latch),
+    S(26, Map24_Sound_Reg), S(26, Map24_Sound_Ctrl),
     S(32, Map32_Saved),
     S(33, Map33_Regs), S(33, Map33_Switch), S(33, Map33_IRQ_Enable), S(33, Map33_IRQ_Cnt),
     S(40, Map40_IRQ_Enable), S(40, Map40_Line_To_IRQ),

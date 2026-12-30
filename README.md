@@ -139,8 +139,9 @@ As in the other murmHandheld emulators, everything of the emulator is in
 `<cartridge>_<slot>.save`), the settings
 (`<platform>/<video>/emulator.cfg`, with `clocks.cfg`), the game palettes
 and the recordings. States and settings of older versions (`\NES\*.save`,
-`\NES\pico-nes.cfg`) are still read. Game Genie `.cht` files stay next to the
-cartridge.
+`\NES\pico-nes.cfg`) are still read.
+Game Genie codes are read from `<cartridge>.cht`: next to the cartridge or, when
+there is none, in `/.config/nes/cheats/`.
 The current slot is 0 at start-up: the menu Save/Load items use the slot shown there,
 gamepad quick save/load uses the slot last selected with Ctrl/Alt + Fx or in the menu.
 
@@ -230,16 +231,18 @@ erased/programmed; reads through XIP leave it off.
 - [ ] RP2040 builds: little RAM left (m1p1 TV-SOFT MinSizeRel: ~99 %, gcc
   13.2), the -O3 builds (Release) do not fit. A smaller CHR/mapper RAM
   layout (DRAM 40 KB, ChrBuf 32 KB) would give room.
-- [ ] m1p1 VGA-HDMI-I2S 315 (UAT, "ultimate" board: the M1 pinout with a
-  shift register driving real AY-3-8910 chips (HW AY) in place of I2S, not
-  in use there): under HDMI the screen blinks (signal on/off). The HDMI PIO runs at 252 MHz from the 378 MHz
-  system clock (fractional divider 1.5); cause not found yet.
-- [ ] m1p1 VGA-HDMI-I2S 315 (UAT): under VGA Full Quiet and Akumajou Densetsu
-  did not start. Fixed, not yet confirmed on the board: Map24 (VRC6) selected
-  8 KB instead of 16 KB banks at $8000 (Akumajou Densetsu: blank screen);
-  Full Quiet (MMC3, NES 2.0, 32 KB CHR-RAM) got its CHR-RAM from the heap,
-  which has no 32 KB on RP2040, now from DRAM. Both reach the game in the
-  emulator core run on a PC.
+- [ ] m1p1 VGA-HDMI-I2S, HDMI: some monitors lose the signal for a few seconds
+  now and then (315, "ultimate" board; 327, a 1920x1080 monitor, which also
+  shows extra bright pixels). Another one (1280x1024 through an HDMI-DVI
+  adapter) has a perfect picture. Suspected, not confirmed: the HDMI PIO runs at
+  252 MHz from the 378 MHz system clock, so with the divider 1.5 the bits are 1
+  and 2 clocks long in turn, 0.33 of a bit off. To check on such a monitor:
+  Menu -> Clocks -> CPU clock 252 MHz (divider 1, all bits equal; on RP2350 also
+  504 MHz, divider 2), and whether the games keep their speed on RP2040 then.
+- [ ] m1p1 VGA-HDMI-I2S 315 (UAT): under VGA Full Quiet did not start. Fixed,
+  not yet confirmed on the board: it (MMC3, NES 2.0, 32 KB CHR-RAM) got its
+  CHR-RAM from the heap, which has no 32 KB on RP2040, now from DRAM. It
+  reaches the game in the emulator core run on a PC.
 - [ ] m1p2 VGA-HDMI-I2S 317 (UAT): two one-line stripes in Full Quiet. Fixed,
   not yet confirmed on the board: a line was rendered after all of its CPU
   clocks, with the CHR bank the MMC3 IRQ handler sets for the next line.
