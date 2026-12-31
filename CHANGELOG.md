@@ -1,3 +1,7 @@
+# v3.3.2 (332)
+- pico-launcher v5 inside: the `.uf2` of another launcher (v4 or newer, for the same chip) can be chosen in the file browser. The launcher asks, then replaces itself; the installed firmware stays. Do not turn the power off meanwhile: if it fails, the launcher is gone, and the board can be flashed only from outside, by BOOTSEL
+
+
 # v3.3.1 (331)
 - HDMI: the text screen (file browser, menu) is sent without a single read of the flash: the font, the colours and all the code of the line handler are in RAM (the font in an unused part of the picture buffer). Before, a line could be late while the browser kept the flash busy with its redraw; such a line is dropped, and a monitor may lose the picture for a second
 - File browser: a `.uf2` is flashed also when NES was started by another loader (an older pico-launcher, Kickstart). NES asks whether to replace that loader with its own launcher, in place of the message "Started by another loader"

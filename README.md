@@ -54,6 +54,11 @@ that loader and copies the launcher as above. "No" writes nothing. Murmulator OS
 is not replaced: one that flashes the firmwares itself (0.3.7 and newer, RP2040)
 gets the `.uf2`, unless NES was flashed over it by BOOTSEL.
 
+The `.uf2` of a launcher (v4 or newer, for the same chip) replaces the launcher
+itself (since 332). It asks first; the installed firmware stays. Do not turn the
+power off meanwhile: if it fails, the launcher is gone, and the board can be
+flashed only from outside, by BOOTSEL.
+
 # Builds
 
 The name of a release file is `<board>-nes-<video>-<sound>-<version>.uf2`, for
